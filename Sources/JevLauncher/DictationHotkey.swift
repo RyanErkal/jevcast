@@ -49,8 +49,11 @@ final class DictationHotkey {
         machine = DictationHold()
     }
 
-    private func handle(_ event: NSEvent) {
-        handleEvent(type: event.type, keyCode: event.keyCode, modifierFlags: event.modifierFlags, timestamp: event.timestamp)
+    func handle(_ event: NSEvent) {
+        // Only key events have a key code. Asking a mouse event for one raises an exception, and
+        // an exception in the local monitor drops the click before any Jevcast window gets it.
+        let isKey = event.type == .flagsChanged || event.type == .keyDown
+        handleEvent(type: event.type, keyCode: isKey ? event.keyCode : 0, modifierFlags: event.modifierFlags, timestamp: event.timestamp)
     }
 
     func handleEvent(type: NSEvent.EventType, keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags, timestamp: TimeInterval) {

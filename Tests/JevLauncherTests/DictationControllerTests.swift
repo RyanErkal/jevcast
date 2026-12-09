@@ -167,6 +167,27 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertEqual(overlay.shown.last, .error("Audio input changed. Try again."))
     }
 
+    /// A click reaches the hotkey's monitors as a mouse event. Reading `keyCode` from one raises an
+    /// exception, and an exception in a local monitor drops the click before any window gets it.
+    @MainActor func testAMouseClickPassesThroughTheHotkeyAndCancelsAHold() throws {
+        var outputs: [DictationHold.Output] = []
+        let hotkey = DictationHotkey(isAppActive: { true }, isSecureInput: { false }) { outputs.append($0) }
+        let rightCmdDown = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | DictationHotkey.rightCommandMask)
+        for type in [NSEvent.EventType.leftMouseDown, .rightMouseDown, .otherMouseDown] {
+            let click = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: [], timestamp: 1, windowNumber: 0,
+                                                         context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            hotkey.handle(click)
+        }
+        XCTAssertTrue(outputs.isEmpty, "A click alone starts nothing")
+
+        // ⌘-click during a hold is a chord: it cancels the recording.
+        hotkey.handleEvent(type: .flagsChanged, keyCode: DictationHold.rightCommandKeyCode, modifierFlags: rightCmdDown, timestamp: 10)
+        let click = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: .command, timestamp: 10.1,
+                                                     windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        hotkey.handle(click)
+        XCTAssertEqual(outputs, [.start, .cancel])
+    }
+
     @MainActor func testHotkeyIgnoresOtherModifiersAndSecureInput() {
         var outputs: [DictationHold.Output] = []
         var secure = false

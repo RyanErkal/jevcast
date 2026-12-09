@@ -172,6 +172,12 @@ final class ClipboardHistory: ObservableObject {
             && settings.ignoredApps == other.ignoredApps
     }
 
+    /// Advances past a pasteboard write Jevcast made itself (such as restoring the clipboard after dictation)
+    /// so the restored item is not re-captured under the current front app.
+    func ignoreChangeCount(_ count: Int) {
+        if count > lastChangeCount { lastChangeCount = count }
+    }
+
     /// Reads the change count only. A change queues a capture on the worker.
     func poll(now: Date = Date()) {
         if isEnabled, now.timeIntervalSince(lastPrune) >= 60 {

@@ -159,6 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
         // Snapshot runs leave global shortcuts to the running copy of the app.
         if UISnapshots.directory == nil, !diagnostic {
             configureHotkeys()
+            TextInserter.onRestore = { [weak self] count in self?.model.clipboard.ignoreChangeCount(count) }
             dictation.canStart = { [weak self] in !(self?.wasVisible ?? false) }
             dictation.start()
             hyper.perform = { [weak self] action, flags in self?.performHyper(action, flags: flags) }

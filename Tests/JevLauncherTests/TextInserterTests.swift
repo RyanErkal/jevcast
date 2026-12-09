@@ -1,4 +1,5 @@
 import AppKit
+import LauncherCore
 import XCTest
 @testable import JevLauncher
 
@@ -53,5 +54,46 @@ final class TextInserterTests: XCTestCase {
         XCTAssertEqual(TextInserter.insert("dictated", pasteboard: pasteboard, trusted: false, paste: { pasted = true }), .onClipboard)
         XCTAssertFalse(pasted)
         XCTAssertEqual(pasteboard.string(forType: .string), "dictated")
+    }
+
+    @MainActor func testRestoreNotifiesCallbackSoClipboardHistorySkipsIt() async throws {
+        let pasteboard = makePasteboard()
+        pasteboard.clearContents()
+        pasteboard.setString("secret-from-ignored-app", forType: .string)
+        var restoredCount: Int?
+        _ = TextInserter.insert("dictated", pasteboard: pasteboard, trusted: true, paste: {}, delay: 50_000_000,
+                                onRestore: { restoredCount = $0 })
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(restoredCount, pasteboard.changeCount)
+        XCTAssertEqual(pasteboard.string(forType: .string), "secret-from-ignored-app")
+
+        // Verify ClipboardHistory.ignoreChangeCount prevents re-capturing the restored change count.
+        let fakeBoard = FakePasteboard()
+        let history = ClipboardHistory(pasteboard: fakeBoard, frontmost: { ClipSource(bundleID: "com.apple.Notes", name: "Notes") })
+        history.setEnabled(true)
+        let restored = fakeBoard.write("secret-from-ignored-app")
+        history.ignoreChangeCount(restored)
+        history.poll()
+        await history.settle()
+        XCTAssertTrue(history.entries.isEmpty, "Restored clipboard must not be recorded as a fresh copy.")
+    }
+
+    @MainActor func testSnapshotPrioritizesLightTypesAndCapsLargeData() async throws {
+        let pasteboard = makePasteboard()
+        let bigType = NSPasteboard.PasteboardType("com.example.huge-blob")
+        let item = NSPasteboardItem()
+        item.setData(Data(repeating: 0xAA, count: 4096), forType: bigType)
+        item.setString("keep me", forType: .string)
+        pasteboard.clearContents()
+        pasteboard.writeObjects([item])
+
+        _ = TextInserter.insert("dictated", pasteboard: pasteboard, trusted: true, paste: {}, delay: 50_000_000, maxBytes: 512)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(pasteboard.string(forType: .string), "keep me")
+        XCTAssertNil(pasteboard.data(forType: bigType), "Oversized representation should be skipped when exceeding byte cap.")
+    }
+
+    @MainActor func testPasteKeyCodeIsValid() {
+        XCTAssertLessThan(TextInserter.pasteKeyCode(), 128)
     }
 }

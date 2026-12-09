@@ -1,0 +1,296 @@
+import AppKit
+import AVFoundation
+import LauncherCore
+import XCTest
+@testable import JevLauncher
+
+final class DictationControllerTests: XCTestCase {
+    @MainActor private func makeHarness(
+        engine: DictationEngine,
+        capture: FakeAudioCapture = FakeAudioCapture(),
+        overlay: FakeDictationOverlay? = nil,
+        startDelay: TimeInterval = 0.05,
+        finishTimeout: TimeInterval = 2,
+        frontApp: @escaping () -> DictationController.TargetApp? = { .init(pid: 100, bundleID: "com.apple.Notes") },
+        insertText: @escaping (String) -> TextInserter.Outcome = { _ in .pasted }
+    ) -> (DictationController, Preferences, FakeAudioCapture, FakeDictationOverlay, () -> Void) {
+        let overlay = overlay ?? FakeDictationOverlay()
+        let suite = "JevLauncherTests.DictationController." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        let preferences = Preferences(defaults: defaults)
+        preferences.voiceEnabled = false; preferences.jevEnabled = false; preferences.fileFolders = []
+        preferences.aiWritingEnabled = false; preferences.aiWritingSendsDictation = false
+        let model = LauncherModel(preferences: preferences, catalogue: AppCatalogue(loadCache: false),
+                                  keys: JevKeyCache(key: nil), clipboard: ClipboardHistory(pasteboard: FakePasteboard()),
+                                  aiWriting: FakeAIWriting(), aiWritingKeys: JevKeyCache(key: nil),
+                                  aiWritingLog: AIWritingActivityLog(defaults: defaults))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DictationControllerTests-" + UUID().uuidString)
+        let controller = DictationController(
+            preferences: preferences, model: model, folder: folder, engine: engine,
+            capture: capture, overlay: overlay, muteSpeakers: false,
+            startDelay: startDelay, finishTimeout: finishTimeout,
+            insertText: insertText, frontmostApp: frontApp,
+            isTrusted: { true }, micAuthorization: { .authorized }, requestMicAccess: { $0(true) }
+        )
+        return (controller, preferences, capture, overlay, {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: folder)
+        })
+    }
+
+    @MainActor func testShortTapOrChordNeverStartsMicOrOverlay() async throws {
+        let engine = FakeDictationEngine(result: .success("hello"))
+        let (controller, _, capture, overlay, cleanup) = makeHarness(engine: engine, startDelay: 0.2)
+        defer { cleanup() }
+
+        controller.handle(.start)
+        try await Task.sleep(nanoseconds: 40_000_000)
+        controller.handle(.cancel)
+        try await Task.sleep(nanoseconds: 220_000_000)
+
+        XCTAssertEqual(capture.startCount, 0, "A chord or short tap must not open the microphone.")
+        XCTAssertEqual(engine.transcribeCount, 0, "A chord or short tap must not spin up the speech engine.")
+        XCTAssertTrue(overlay.shown.isEmpty, "A chord or short tap must not flash the pill.")
+    }
+
+    @MainActor func testHoldPastDelayRecordsTranscribesPastesAndSaves() async throws {
+        let engine = FakeDictationEngine(result: .success("hello world"))
+        var pasted: [String] = []
+        let (controller, _, capture, overlay, cleanup) = makeHarness(
+            engine: engine, startDelay: 0.02, insertText: { pasted.append($0); return .pasted }
+        )
+        defer { cleanup() }
+
+        controller.handle(.start)
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(capture.startCount, 1)
+        XCTAssertEqual(overlay.shown.last, .recording)
+
+        controller.handle(.finish(duration: 1.0))
+        try await Task.sleep(nanoseconds: 120_000_000)
+
+        XCTAssertEqual(pasted, ["Hello world"])
+        XCTAssertEqual(controller.store.all().map(\.text), ["Hello world"])
+        XCTAssertFalse(controller.finishing)
+        XCTAssertTrue(overlay.hideCount >= 1)
+    }
+
+    @MainActor func testStalledTranscriptionTimesOutAndUnlocksDictation() async throws {
+        let engine = FakeDictationEngine(hang: true)
+        let (controller, _, _, overlay, cleanup) = makeHarness(engine: engine, startDelay: 0.01, finishTimeout: 0.1)
+        defer { cleanup() }
+
+        controller.handle(.start)
+        try await Task.sleep(nanoseconds: 60_000_000)
+        controller.handle(.finish(duration: 1.0))
+        try await Task.sleep(nanoseconds: 250_000_000)
+
+        XCTAssertFalse(controller.finishing, "Timeout must clear finishing so dictation is not permanently locked.")
+        XCTAssertEqual(overlay.shown.last, .error("Transcription timed out."))
+        XCTAssertTrue(engine.wasCancelled)
+
+        // A subsequent dictation works again.
+        engine.hang = false
+        engine.result = .success("recovered")
+        controller.handle(.start)
+        try await Task.sleep(nanoseconds: 60_000_000)
+        controller.handle(.finish(duration: 0.8))
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertEqual(controller.store.all().map(\.text), ["Recovered"])
+    }
+
+    @MainActor func testDisablingDictationWhileFinishingCancelsAndResets() async throws {
+        let engine = FakeDictationEngine(hang: true)
+        let (controller, _, _, overlay, cleanup) = makeHarness(engine: engine, startDelay: 0.01, finishTimeout: 10)
+        defer { cleanup() }
+
+        controller.handle(.start)
+        try await Task.sleep(nanoseconds: 60_000_000)
+        controller.handle(.finish(duration: 1.0))
+        XCTAssertTrue(controller.finishing)
+
+        controller.setActive(false)
+        try await Task.sleep(nanoseconds: 60_000_000)
+        XCTAssertFalse(controller.finishing)
+        XCTAssertTrue(overlay.hideCount >= 1)
+        XCTAssertTrue(engine.wasCancelled)
+    }
+
+    @MainActor func testAppSwitchDuringTranscriptionSavesToHistoryWithoutPasting() async throws {
+        var activeApp = DictationController.TargetApp(pid: 100, bundleID: "com.apple.Notes")
+        let engine = FakeDictationEngine(result: .success("important note"), delay: 0.08)
+        var pasted: [String] = []
+        let (controller, preferences, _, overlay, cleanup) = makeHarness(
+            engine: engine, startDelay: 0.01,
+            frontApp: { activeApp },
+            insertText: { pasted.append($0); return .pasted }
+        )
+        defer { cleanup() }
+
+        controller.handle(.start)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        controller.handle(.finish(duration: 1.5))
+        // Switch app while transcribing.
+        activeApp = .init(pid: 200, bundleID: "com.apple.Safari")
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        XCTAssertTrue(pasted.isEmpty, "Must not paste into a different app.")
+        XCTAssertEqual(controller.store.all().map(\.text), ["important note"], "Non-empty transcript is saved to history.")
+        XCTAssertEqual(overlay.shown.last, .message("Not pasted: app changed. Saved to dictation history."))
+
+        // With retention .none, nothing is saved.
+        preferences.dictationRetention = .none
+        controller.deleteHistory()
+        activeApp = .init(pid: 100, bundleID: "com.apple.Notes")
+        controller.handle(.start)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        controller.handle(.finish(duration: 1.0))
+        activeApp = .init(pid: 200, bundleID: "com.apple.Safari")
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        XCTAssertTrue(controller.store.all().isEmpty)
+        XCTAssertEqual(overlay.shown.last, .message("Not pasted: the app in front changed."))
+    }
+
+    @MainActor func testAudioRouteChangeSurfacesError() async throws {
+        let capture = FakeAudioCapture()
+        let engine = StreamReadingEngine()
+        let (controller, _, _, overlay, cleanup) = makeHarness(engine: engine, capture: capture, startDelay: 0.01)
+        defer { cleanup() }
+
+        controller.handle(.start)
+        try await Task.sleep(nanoseconds: 60_000_000)
+        capture.failStream(with: LauncherError("Audio input changed. Try again."))
+        controller.handle(.finish(duration: 1.0))
+        try await Task.sleep(nanoseconds: 120_000_000)
+
+        XCTAssertEqual(overlay.shown.last, .error("Audio input changed. Try again."))
+    }
+
+    @MainActor func testHotkeyIgnoresOtherModifiersAndSecureInput() {
+        var outputs: [DictationHold.Output] = []
+        var secure = false
+        let hotkey = DictationHotkey(isAppActive: { false }, isSecureInput: { secure }) { outputs.append($0) }
+        let rightCmdDown = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | DictationHotkey.rightCommandMask)
+
+        // Shift held before Right Command must not start dictation.
+        hotkey.handleEvent(type: .flagsChanged, keyCode: DictationHold.rightCommandKeyCode,
+                           modifierFlags: rightCmdDown.union(.shift), timestamp: 10)
+        XCTAssertTrue(outputs.isEmpty)
+
+        // Left Command held before Right Command must not start dictation.
+        let bothCmd = NSEvent.ModifierFlags(rawValue: rightCmdDown.rawValue | DictationHotkey.leftCommandMask)
+        hotkey.handleEvent(type: .flagsChanged, keyCode: DictationHold.rightCommandKeyCode,
+                           modifierFlags: bothCmd, timestamp: 11)
+        XCTAssertTrue(outputs.isEmpty)
+
+        // Caps Lock on does not block Right Command dictation.
+        hotkey.handleEvent(type: .flagsChanged, keyCode: DictationHold.rightCommandKeyCode,
+                           modifierFlags: rightCmdDown.union(.capsLock), timestamp: 12)
+        hotkey.handleEvent(type: .flagsChanged, keyCode: DictationHold.rightCommandKeyCode,
+                           modifierFlags: .capsLock, timestamp: 13)
+        XCTAssertEqual(outputs, [.start, .finish(duration: 1)])
+        outputs.removeAll()
+
+        // Secure Input in another app prevents starting on Right Command.
+        secure = true
+        hotkey.handleEvent(type: .flagsChanged, keyCode: DictationHold.rightCommandKeyCode,
+                           modifierFlags: rightCmdDown, timestamp: 14)
+        XCTAssertTrue(outputs.isEmpty)
+
+        // If Secure Input starts mid-hold and release is missed, watchRelease cancels instead of finishing.
+        secure = false
+        hotkey.handleEvent(type: .flagsChanged, keyCode: DictationHold.rightCommandKeyCode,
+                           modifierFlags: rightCmdDown, timestamp: 15)
+        secure = true
+        hotkey.checkRelease(commandDown: false, now: 15.5)
+        XCTAssertEqual(outputs, [.start, .cancel])
+    }
+
+    func testPCMConverterResamplesStereoFloatToMonoInt16() throws {
+        guard #available(macOS 26, *) else { return }
+        let source = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        let target = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: false))
+        let converter = try PCMConverter(from: source, to: target)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: source, frameCapacity: 480))
+        buffer.frameLength = 480
+        let converted = try XCTUnwrap(converter.convert(buffer))
+        XCTAssertEqual(converted.format, target)
+        XCTAssertGreaterThan(converted.frameLength, 0)
+    }
+}
+
+private final class FakeAudioCapture: AudioCapturing {
+    var startCount = 0
+    var stopCount = 0
+    private var continuation: AsyncThrowingStream<AVAudioPCMBuffer, Error>.Continuation?
+
+    func start() async throws -> (audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat) {
+        startCount += 1
+        let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
+        let (stream, continuation) = AsyncThrowingStream.makeStream(of: AVAudioPCMBuffer.self)
+        self.continuation = continuation
+        return (stream, format)
+    }
+
+    func stop() {
+        stopCount += 1
+        continuation?.finish()
+        continuation = nil
+    }
+
+    func failStream(with error: Error) {
+        continuation?.finish(throwing: error)
+        continuation = nil
+    }
+}
+
+@MainActor
+private final class FakeDictationOverlay: DictationOverlaying {
+    var shown: [DictationOverlay.Phase] = []
+    var hideCount = 0
+    func show(_ phase: DictationOverlay.Phase) { shown.append(phase) }
+    func hide() { hideCount += 1 }
+}
+
+private final class FakeDictationEngine: DictationEngine, @unchecked Sendable {
+    let name = "fake-speech"
+    var result: Result<String, Error>
+    var hang: Bool
+    var delay: TimeInterval
+    var transcribeCount = 0
+    var wasCancelled = false
+
+    init(result: Result<String, Error> = .success(""), hang: Bool = false, delay: TimeInterval = 0) {
+        self.result = result; self.hang = hang; self.delay = delay
+    }
+
+    func prepare(status: @escaping @MainActor (String) -> Void) async throws {}
+
+    func transcribe(_ audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat,
+                    status: @escaping @MainActor (String) -> Void) async throws -> String {
+        transcribeCount += 1
+        do {
+            for try await _ in audio {}
+            if hang {
+                try await Task.sleep(nanoseconds: 30_000_000_000)
+            } else if delay > 0 {
+                try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            }
+            return try result.get()
+        } catch is CancellationError {
+            wasCancelled = true
+            throw CancellationError()
+        }
+    }
+}
+
+private final class StreamReadingEngine: DictationEngine, @unchecked Sendable {
+    let name = "stream-reader"
+    func prepare(status: @escaping @MainActor (String) -> Void) async throws {}
+    func transcribe(_ audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat,
+                    status: @escaping @MainActor (String) -> Void) async throws -> String {
+        for try await _ in audio {}
+        return ""
+    }
+}

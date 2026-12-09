@@ -25,7 +25,7 @@ struct VoicePane: View {
             .init(.speech, request: VoicePermissions.request(.speech, speech: speech))
         ]
         if DictationEngines.isSupported {
-            items.append(.init(.accessibility, note: "Dictation needs Accessibility to see Right Command and paste the text. Without it, the text stays on the clipboard."))
+            items.append(.init(.accessibility, note: "Dictation needs Accessibility to watch Right Command across other apps and paste text."))
         }
         return items
     }

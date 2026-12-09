@@ -7,7 +7,8 @@ protocol DictationEngine: AnyObject {
     /// Downloads the language model if needed. `status` reports progress text for the overlay.
     func prepare(status: @escaping @MainActor (String) -> Void) async throws
     /// Reads `audio` until the stream ends, then returns the whole transcript.
-    func transcribe(_ audio: AsyncStream<AVAudioPCMBuffer>, format: AVAudioFormat) async throws -> String
+    func transcribe(_ audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat,
+                    status: @escaping @MainActor (String) -> Void) async throws -> String
 }
 
 enum DictationEngines {

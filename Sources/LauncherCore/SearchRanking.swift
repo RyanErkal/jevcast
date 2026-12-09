@@ -219,7 +219,7 @@ public enum SearchRanking {
             return 0.40 + 0.08 * density
         }
 
-        if isSubsequence(compactQuery, of: compactCandidate) { return 0.28 + 0.10 * density }
+        if compactQuery.count >= 3, isSubsequence(compactQuery, of: compactCandidate) { return 0.28 + 0.10 * density }
         // A shared word with unrelated words is a weak suggestion, never a word match.
         return matchedTokens > 0 ? 0.28 + 0.10 * Double(matchedTokens) / Double(querySet.count) : nil
     }

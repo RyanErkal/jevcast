@@ -443,7 +443,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
             guard let item = HyperBuiltIn(rawValue: id) else { return }
             if let window = item.windowAction { performWindowAction(window); return }
             switch item {
-            case .launcher: show()
+            case .launcher:
+                // A second Hyper–Space closes search; from a view (such as Mail), it returns to search.
+                if wasVisible {
+                    if model.page != nil { model.closeAllViews(); model.focusInput() } else { hide() }
+                } else {
+                    show()
+                }
             case .mail: showView(.mail, fromHyper: true)
             case .calendar: showView(.calendar, fromHyper: true)
             case .automations: showAutomations()

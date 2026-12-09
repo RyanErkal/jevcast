@@ -41,6 +41,8 @@ public final class FileSearch: FileSearching {
     /// How far past ``maxScan`` the final pass looks for exact or prefix
     /// name matches, reading only file names.
     private let maxNameScan = 8_000
+    /// Tighter name-scan budget for background mixed searches so typing stays responsive.
+    private let mixedMaxNameScan = 1_000
     private var lastPublished: [FileEntry]?
 
     public init() {}
@@ -193,10 +195,11 @@ public final class FileSearch: FileSearching {
         scopes: [URL],
         scanOlderNames: Bool
     ) -> [FileEntry] {
+        let nameScanBudget = query.isExplicitFileSearch ? maxNameScan : mixedMaxNameScan
         let indices = Self.candidateIndices(
             total: metadataQuery.resultCount,
             recentLimit: maxScan,
-            nameScanLimit: scanOlderNames ? maxNameScan : 0,
+            nameScanLimit: scanOlderNames ? nameScanBudget : 0,
             extraLimit: maxResults,
             nameQuery: query.nameQuery
         ) { index in
@@ -205,17 +208,19 @@ public final class FileSearch: FileSearching {
         var candidates: [(entry: FileEntry, relevance: Double)] = []
         candidates.reserveCapacity(min(indices.count, maxResults * 4))
         let now = Date()
+        let foldedQuery = FileSearchQuery.fold(query.nameQuery)
 
         for index in indices {
             guard let item = metadataQuery.result(at: index) as? NSMetadataItem,
                   let rawPath = item.value(forAttribute: NSMetadataItemPathKey) as? String else { continue }
-            let path = URL(fileURLWithPath: rawPath).standardizedFileURL.path
+            let path = rawPath.contains("/..") || rawPath.contains("/./")
+                ? URL(fileURLWithPath: rawPath).standardizedFileURL.path
+                : rawPath
             guard !Self.isNoise(path, query: query), isInsideAnyScope(path, scopes: scopes) else { continue }
 
-            let url = URL(fileURLWithPath: path)
             let isDirectory = (item.value(forAttribute: "kMDItemContentType") as? String) == "public.folder"
             let modifiedDate = item.value(forAttribute: NSMetadataItemFSContentChangeDateKey) as? Date
-            let name = (item.value(forAttribute: NSMetadataItemFSNameKey) as? String) ?? url.lastPathComponent
+            let name = (item.value(forAttribute: NSMetadataItemFSNameKey) as? String) ?? (path as NSString).lastPathComponent
             guard Self.accepts(
                 query: query,
                 name: name,
@@ -227,7 +232,7 @@ public final class FileSearch: FileSearching {
             ) else { continue }
 
             let entry = FileEntry(path: path, name: name, modifiedDate: modifiedDate, isDirectory: isDirectory)
-            candidates.append((entry, relevance(of: entry, query: query)))
+            candidates.append((entry, Self.nameRelevance(name: entry.name, foldedQuery: foldedQuery)))
         }
 
         candidates.sort {
@@ -322,9 +327,11 @@ public final class FileSearch: FileSearching {
         guard total > recent, !nameQuery.isEmpty, extraLimit > 0 else { return indices }
         let end = min(total, recent + max(0, nameScanLimit))
         guard end > recent else { return indices }
+        let foldedQuery = FileSearchQuery.fold(nameQuery)
+        guard !foldedQuery.isEmpty else { return indices }
         var extra = 0
         for index in recent..<end {
-            guard let candidate = name(index), nameRelevance(name: candidate, nameQuery: nameQuery) >= 0.95 else { continue }
+            guard let candidate = name(index), nameRelevance(name: candidate, foldedQuery: foldedQuery) >= 0.95 else { continue }
             indices.append(index)
             extra += 1
             if extra >= extraLimit { break }
@@ -335,9 +342,12 @@ public final class FileSearch: FileSearching {
     /// Scores a file name: 1 for an exact match, 0.95 for a prefix, and up
     /// to 0.65 for matching words.
     static func nameRelevance(name: String, nameQuery: String) -> Double {
-        guard !nameQuery.isEmpty else { return 0 }
+        nameRelevance(name: name, foldedQuery: FileSearchQuery.fold(nameQuery))
+    }
+
+    static func nameRelevance(name: String, foldedQuery: String) -> Double {
+        guard !foldedQuery.isEmpty else { return 0 }
         let foldedName = FileSearchQuery.fold(name)
-        let foldedQuery = FileSearchQuery.fold(nameQuery)
         if foldedName == foldedQuery { return 1.0 }
         if foldedName.hasPrefix(foldedQuery) { return 0.95 }
         let words = foldedQuery.split(separator: " ").map(String.init)
@@ -415,7 +425,7 @@ public final class FileSearch: FileSearching {
     /// folders. Explicit searches keep `~/Library` and build folders, and skip
     /// hidden items unless the query itself names one.
     nonisolated static func isNoise(_ path: String, query: FileSearchQuery, home: String = NSHomeDirectory()) -> Bool {
-        let components = URL(fileURLWithPath: path).standardizedFileURL.pathComponents
+        let components = path.split(separator: "/", omittingEmptySubsequences: true)
         if components.contains(where: { component in
             component == ".git" || component == "node_modules" || component == ".Trash" || component.hasSuffix(".app")
         }) { return true }
@@ -424,7 +434,7 @@ public final class FileSearch: FileSearching {
         guard query.isExplicitFileSearch else {
             let library = (home.hasSuffix("/") ? home : home + "/") + "Library"
             if path == library || path.hasPrefix(library + "/") { return true }
-            return hidden || components.contains(where: buildFolders.contains) || path.contains("/pkg/mod/")
+            return hidden || components.contains(where: { buildFolders.contains(String($0)) }) || path.contains("/pkg/mod/")
         }
         return hidden && !targetsHidden(query)
     }

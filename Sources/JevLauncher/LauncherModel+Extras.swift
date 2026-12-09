@@ -35,23 +35,24 @@ extension LauncherModel {
 
     // MARK: Extra rows in a normal search
 
-    func extraRows(_ q: String) -> [LauncherResult] {
+    func extraRows(_ q: String, query: SearchRanking.Query? = nil) -> [LauncherResult] {
+        let query = query ?? SearchRanking.Query(q)
         var rows = tailnetPageRows(q)
         for workflow in preferences.workflows {
-            guard let score = SearchRanking.score(query: q, title: workflow.name) else { continue }
+            guard let score = appSearchIndex.scoreAction(id: "workflow:" + workflow.id, title: workflow.name, query: query) else { continue }
             rows.append(workflowRow(workflow, score: score * 100))
         }
         for name in ShortcutsCatalogue.shared.names {
-            guard let score = SearchRanking.score(query: q, title: name) else { continue }
+            guard let score = appSearchIndex.scoreAction(id: "shortcut:" + name, title: name, query: query) else { continue }
             rows.append(shortcutRow(name, score: score * 100 - 2))
         }
         for snippet in preferences.snippets {
-            guard let score = SearchRanking.score(query: q, title: snippet.name) else { continue }
+            guard let score = appSearchIndex.scoreAction(id: "snippet:" + snippet.id, title: snippet.name, query: query) else { continue }
             rows.append(snippetRow(snippet, score: score * 100))
         }
         if q.count >= 3 {
             let matches = menuCommands.compactMap { command -> LauncherResult? in
-                guard let score = SearchRanking.score(query: q, title: command.title), score >= 0.7 else { return nil }
+                guard let score = appSearchIndex.scoreAction(id: command.id, title: command.title, query: query), score >= 0.7 else { return nil }
                 return menuRow(command, score: score * 100 - 8)
             }
             rows += matches.sorted { $0.score > $1.score }.prefix(8)
@@ -115,10 +116,10 @@ extension LauncherModel {
     }
 
     /// An installed app that is not running, named in the query as whole words.
-    func namedClosedApp(in q: String) -> AppEntry? {
+    func namedClosedApp(in q: String, aliasesByApp: [String: [String]]? = nil) -> AppEntry? {
         let running = Set(catalogue.runningApplications.compactMap(\.bundleURL).map(\.path))
         let apps = catalogue.entries.filter { $0.launchURL == nil && !running.contains($0.path) }
-        let aliasesByApp = self.aliasesByApp
+        let aliasesByApp = aliasesByApp ?? self.aliasesByApp
         let names = apps.map { (name: $0.name, aliases: aliasesByApp[$0.id] ?? []) }
         return Self.namedTargetIndex(in: q, apps: names).map { apps[$0] }
     }
@@ -131,8 +132,8 @@ extension LauncherModel {
     }
 
     /// "notes left half" when Notes is not running: open Notes, then arrange it.
-    func compoundRows(_ q: String, among rows: [LauncherResult]) -> [LauncherResult] {
-        guard q.contains(" "), let app = namedClosedApp(in: q), let action = namedWindowAction(in: q) else { return [] }
+    func compoundRows(_ q: String, among rows: [LauncherResult], aliasesByApp: [String: [String]]? = nil) -> [LauncherResult] {
+        guard q.contains(" "), let app = namedClosedApp(in: q, aliasesByApp: aliasesByApp), let action = namedWindowAction(in: q) else { return [] }
         let windowScore = rows.first { $0.id == "window:" + action.rawValue }?.score ?? 90
         return [compoundRow(app, action, score: max(windowScore, 90) + 2)]
     }
@@ -265,13 +266,14 @@ extension LauncherModel {
 
     func loadMenuCommands(for app: NSRunningApplication) {
         guard app.processIdentifier != getpid(), app.activationPolicy == .regular else { return }
-        let current = revision
+        menuTask?.cancel()
+        let session = visibleSession
         let name = app.localizedName ?? "App"
-        Task { [weak self] in
+        menuTask = Task { [weak self] in
             let found = await MenuScanner.scan(pid: app.processIdentifier, appName: name)
-            guard let self, self.visible else { return }
+            guard !Task.isCancelled, let self, self.visible, self.visibleSession == session else { return }
             self.menuCommands = found
-            if self.revision == current, !self.query.isEmpty { self.rebuild() }
+            if !self.query.isEmpty { self.rebuild() }
         }
     }
 

@@ -20,21 +20,30 @@ enum MenuScanner {
     /// Reads the enabled menu items of `pid` off the main thread. Empty without Accessibility access.
     static func scan(pid: pid_t, appName: String) async -> [MenuCommand] {
         guard AXIsProcessTrusted() else { return [] }
-        return await Task.detached(priority: .userInitiated) {
+        let worker = Task.detached(priority: .userInitiated) { () -> [MenuCommand] in
+            guard !Task.isCancelled else { return [] }
             let app = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(app, 0.25)
             guard let bar = element(app, kAXMenuBarAttribute) else { return [] }
+            AXUIElementSetMessagingTimeout(bar, 0.25)
             var found: [MenuCommand] = []
             // Skip the Apple menu. Its items act on the whole Mac, not this app.
             for (index, top) in children(bar).enumerated() where index > 0 {
+                if Task.isCancelled { return [] }
+                AXUIElementSetMessagingTimeout(top, 0.25)
                 let topTitle = string(top, kAXTitleAttribute) ?? ""
                 // The Window menu lists document titles. They stay off the list, like file paths.
                 guard !topTitle.isEmpty, !skippedMenus.contains(topTitle) else { continue }
                 walk(top, path: appName + " › " + topTitle, depth: 0, into: &found)
                 if found.count >= limit { break }
             }
-            return found
-        }.value
+            return Task.isCancelled ? [] : found
+        }
+        return await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
     }
 
     /// Presses the item. Returns false when the app refused it or quit.
@@ -44,8 +53,11 @@ enum MenuScanner {
     }
 
     private static func walk(_ node: AXUIElement, path: String, depth: Int, into found: inout [MenuCommand]) {
-        guard depth < 4, found.count < limit else { return }
+        guard !Task.isCancelled, depth < 4, found.count < limit else { return }
+        AXUIElementSetMessagingTimeout(node, 0.25)
         for child in children(node) {
+            if Task.isCancelled || found.count >= limit { return }
+            AXUIElementSetMessagingTimeout(child, 0.25)
             let role = string(child, kAXRoleAttribute)
             if role == kAXMenuRole { walk(child, path: path, depth: depth + 1, into: &found); continue }
             guard role == kAXMenuItemRole, let title = string(child, kAXTitleAttribute), !title.isEmpty else { continue }

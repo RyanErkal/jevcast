@@ -217,6 +217,8 @@ final class LauncherModel: ObservableObject {
     private var previousFileResults: [FileEntry] = []
     private var work: Task<Void, Never>?
     var aiWork: Task<Void, Never>?
+    var portTask: Task<Void, Never>?
+    var menuTask: Task<Void, Never>?
     var revision = UUID()
     var visible = false
     var acceptsSpeech = true
@@ -306,8 +308,13 @@ final class LauncherModel: ObservableObject {
             guard let self, self.visible else { return }
             if self.fileStatus != status { self.fileStatus = status }
         }
-        catalogue.$entries.sink { [weak self] _ in
-            Task { @MainActor in guard let self, self.visible else { return }; self.rebuild() }
+        catalogue.$entries.sink { [weak self] entries in
+            Task { @MainActor in
+                guard let self else { return }
+                self.appSearchIndex.retain(Set(entries.map(\.id)))
+                guard self.visible else { return }
+                self.rebuild()
+            }
         }.store(in: &subscriptions)
         preferences.$clipboardSettings.removeDuplicates().sink { [weak self] settings in self?.clipboard.apply(settings) }.store(in: &subscriptions)
     }
@@ -323,6 +330,10 @@ final class LauncherModel: ObservableObject {
         portQuery = nil; listeners = []; portDetails = [:]; stoppedNotice = nil; isLoadingPorts = false; pendingConfirmID = nil
         sourceQuery = nil; sourceRows = []; sourceProblem = nil; sourceNote = nil; isLoadingSource = false
         jevPick = nil; menuCommands = []; frontContext = nil; visibleSession = UUID(); dismissAIWriting()
+        portTask?.cancel(); portTask = nil
+        menuTask?.cancel(); menuTask = nil
+        appSearchIndex.retain(Set(catalogue.entries.map(\.id)))
+        appSearchIndex.clearActions()
         contextApp = targetApp; contextState = .none
         rebuild()
         ShortcutsCatalogue.shared.refreshIfStale()
@@ -352,11 +363,12 @@ final class LauncherModel: ObservableObject {
     func end() {
         applicationLaunchToken = nil; launchingAppID = nil
         visible = false; isComposingSearch = false; revision = UUID(); sourceTask?.cancel(); dismissAIWriting()
-        startWork?.cancel(); speech.stop(); work?.cancel(); aiWork?.cancel(); files.stop()
+        startWork?.cancel(); portTask?.cancel(); portTask = nil; menuTask?.cancel(); menuTask = nil
+        speech.stop(); work?.cancel(); aiWork?.cancel(); files.stop()
         aiStatus = ""; aiError = nil
     }
     func cancelSearchWork() {
-        work?.cancel(); aiWork?.cancel(); sourceTask?.cancel(); files.stop()
+        work?.cancel(); aiWork?.cancel(); sourceTask?.cancel(); portTask?.cancel(); portTask = nil; files.stop()
         aiStatus = ""; aiError = nil
     }
     func updateQuery(_ text: String, typed: Bool, force: Bool = false) {
@@ -380,7 +392,7 @@ final class LauncherModel: ObservableObject {
         sourceRows = sourceQuery?.kind == previousKind ? sourceRows.map { var row = $0; row.isCurrent = false; return row } : []
         sourceProblem = nil; sourceNote = nil; sourceTask?.cancel()
         revision = UUID(); let current = revision
-        work?.cancel(); aiWork?.cancel(); files.stop(); aiStatus = ""; aiError = nil
+        work?.cancel(); aiWork?.cancel(); portTask?.cancel(); portTask = nil; files.stop(); aiStatus = ""; aiError = nil
         if typed { voiceError = nil }
         loadContextIfNeeded(text.trimmingCharacters(in: .whitespaces))
         if isFileSearch { fileStatus = parsedFileQuery.validationError ?? "Searching files…" }
@@ -390,7 +402,7 @@ final class LauncherModel: ObservableObject {
         guard !trimmed.isEmpty, !isClipboardSearch, Self.prefix(for: trimmed) == nil, Quicklink.match(trimmed, in: preferences.quicklinks)?.query.isEmpty ?? true else { return }
         if let portQuery { loadPorts(portQuery, revision: current, promoteFirst: false) }
         if sourceQuery != nil { loadSource(revision: current, delay: 120_000_000) }
-        if portQuery == nil && (isFileSearch || trimmed.count >= 3) {
+        if portQuery == nil && (isFileSearch || (trimmed.count >= 3 && sourceQuery == nil && !hasClearLocalAnswer)) {
             work = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 120_000_000)
                 guard !Task.isCancelled, let self, self.revision == current else { return }
@@ -437,7 +449,6 @@ final class LauncherModel: ObservableObject {
         }
         let aliasesByApp = self.aliasesByApp
         let rankingQuery = SearchRanking.Query(q), settingsQuery = SettingsQuery(q)
-        appSearchIndex.retain(Set(catalogue.entries.map(\.id)))
         var rows: [LauncherResult] = []
         let hidden = Set(preferences.hiddenApps)
         for app in catalogue.entries where !isFileSearch && !hidden.contains(app.id) {
@@ -445,21 +456,26 @@ final class LauncherModel: ObservableObject {
             guard let score = appSearchIndex.score(app, query: rankingQuery, settings: settingsQuery, aliases: aliases) else { continue }
             rows.append(Self.appRow(app, running: running.contains(app.path), score: score * 100))
         }
-        let namedTarget = namedTarget(in: q)
-        for action in WindowAction.allCases where !isFileSearch {
-            guard let score = SearchRanking.score(query: q, title: action.title, aliases: action.aliases) else { continue }
-            rows.append(windowRow(action, target: namedTarget, score: score * 100))
+        let namedTarget = isFileSearch ? nil : namedTarget(in: q, aliasesByApp: aliasesByApp)
+        if !isFileSearch {
+            for (action, candidate) in AppSearchIndex.windowCandidates {
+                guard let score = SearchRanking.score(query: rankingQuery, candidate: candidate) else { continue }
+                rows.append(windowRow(action, target: namedTarget, score: score * 100))
+            }
         }
         let displayedFiles = fileResults.isEmpty ? previousFileResults : fileResults
         let filesAreCurrent = previousFileResults.isEmpty
-        for (index, file) in displayedFiles.enumerated() {
-            let nameScore = SearchRanking.score(query: parsedFileQuery.nameQuery, title: file.name) ?? 0.5
-            let score = isFileSearch ? 200 - Double(index) : nameScore * 100 - 3 - Double(index) * 0.01
-            rows.append(Self.fileRow(file, score: score, isCurrent: filesAreCurrent))
+        if !displayedFiles.isEmpty {
+            let fileNameQuery = SearchRanking.Query(parsedFileQuery.nameQuery)
+            for (index, file) in displayedFiles.enumerated() {
+                let nameScore = SearchRanking.score(query: fileNameQuery, candidate: SearchRanking.Candidate(title: file.name)) ?? 0.5
+                let score = isFileSearch ? 200 - Double(index) : nameScore * 100 - 3 - Double(index) * 0.01
+                rows.append(Self.fileRow(file, score: score, isCurrent: filesAreCurrent))
+            }
         }
         if !isFileSearch {
-            rows += quicklinkRows(q) + commandRows(q) + portRows() + extraRows(q) + sourceRows
-            rows += compoundRows(q, among: rows)
+            rows += quicklinkRows(q, query: rankingQuery) + commandRows(q, query: rankingQuery) + portRows() + extraRows(q, query: rankingQuery) + sourceRows
+            rows += compoundRows(q, among: rows, aliasesByApp: aliasesByApp)
         }
         let answer = isFileSearch ? nil : (Calculator.evaluate(q) ?? QueryText.substitutingAnswer(q, last: answers.first).flatMap(Calculator.evaluate))
         let clockAnswer = isFileSearch || answer != nil ? nil : TimeZoneQuery.evaluate(q)
@@ -587,7 +603,7 @@ final class LauncherModel: ObservableObject {
         return ([age, ClipStyle.measure(item)].compactMap { $0 } + (item.sourceName.map { [$0] } ?? [])).joined(separator: " · ")
     }
     static func clipboardTitle(_ item: ClipEntry) -> String { item.title }
-    private func quicklinkRows(_ q: String) -> [LauncherResult] {
+    private func quicklinkRows(_ q: String, query: SearchRanking.Query) -> [LauncherResult] {
         var rows: [LauncherResult] = []
         let matched = Quicklink.match(q, in: preferences.quicklinks)
         if let (link, text) = matched, let url = link.url(for: text) {
@@ -596,15 +612,16 @@ final class LauncherModel: ObservableObject {
                 : LauncherResult(id: "quicklink:" + link.id, title: "Search \(link.name) for \(text)", detail: Self.hostDetail(url), symbol: "link", action: .url(url), score: 1800))
         }
         for link in preferences.quicklinks where link.id != matched?.link.id {
-            guard let score = SearchRanking.score(query: q, title: link.name, aliases: [link.keyword]), let url = link.url(for: "") else { continue }
+            guard let score = appSearchIndex.scoreAction(id: "quicklink:" + link.id, title: link.name, aliases: [link.keyword], query: query),
+                  let url = link.url(for: "") else { continue }
             rows.append(LauncherResult(id: "quicklink:" + link.id, title: "Search " + link.name, detail: Self.hostDetail(url), symbol: "link", action: .url(url), score: score * 100))
         }
         return rows
     }
     /// A running app named in the query, such as "Safari" in "safari left half".
-    func namedTarget(in query: String) -> NSRunningApplication? {
+    func namedTarget(in query: String, aliasesByApp: [String: [String]]? = nil) -> NSRunningApplication? {
         let apps = catalogue.runningApplications.filter { $0.processIdentifier != getpid() }
-        let aliasesByApp = self.aliasesByApp
+        let aliasesByApp = aliasesByApp ?? self.aliasesByApp
         let names = apps.map { app in
             (name: app.localizedName ?? "", aliases: app.bundleURL.map { aliasesByApp["app:" + $0.path] ?? [] } ?? [])
         }
@@ -625,11 +642,36 @@ final class LauncherModel: ObservableObject {
                 return names.contains { $0.count > 1 && phrase.contains(" " + $0 + " ") }
             }
     }
-    private static func directURL(_ value: String) -> URL? {
+    /// Common file extensions that must not be treated as bare website domains (such as "App.swift" or "package.json").
+    private nonisolated static let nonURLFileExtensions: Set<String> = [
+        "swift", "json", "md", "markdown", "pdf", "txt", "rtf", "csv", "xml", "yml", "yaml", "toml", "env", "log",
+        "png", "jpg", "jpeg", "gif", "heic", "heif", "webp", "svg", "tiff", "tif", "bmp", "ico", "psd",
+        "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "dmg", "pkg", "app", "ipa",
+        "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key", "epub", "tex",
+        "mp3", "m4a", "wav", "aiff", "flac", "ogg", "mp4", "mov", "m4v", "mkv", "avi", "webm",
+        "ts", "tsx", "js", "jsx", "mjs", "cjs", "css", "scss", "sass", "less", "html", "htm",
+        "py", "rb", "go", "rs", "c", "h", "cc", "cpp", "hpp", "m", "mm", "java", "kt", "kts", "php", "sql",
+        "sh", "zsh", "bash", "fish", "ps1", "bat", "cmd",
+        "lock", "plist", "xcodeproj", "xcworkspace", "sqlite", "sqlite3", "db", "bak", "tmp", "cfg", "ini", "conf",
+        "dylib", "framework", "xcframework", "o", "a", "wasm", "pem", "crt", "cer", "p12"
+    ]
+
+    nonisolated static func directURL(_ value: String) -> URL? {
         guard !value.contains(where: \.isWhitespace), !value.isEmpty else { return nil }
-        let text = value.contains("://") ? value : "https://" + value
+        let hasScheme = value.contains("://")
+        let text = hasScheme ? value : "https://" + value
         guard let url = URL(string: text), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
               let host = url.host, host.contains("."), host.rangeOfCharacter(from: .letters) != nil else { return nil }
+        if !hasScheme {
+            let parts = host.lowercased().split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.allSatisfy({ !$0.isEmpty }), let tld = parts.last, tld.count >= 2,
+                  tld.allSatisfy(\.isLetter) else { return nil }
+            // Bare "file.ext" without a path or "www." should not hijack local file search.
+            let hasPathOrQuery = url.path.count > 1 || url.query != nil || url.fragment != nil
+            if !hasPathOrQuery && !host.lowercased().hasPrefix("www.") && nonURLFileExtensions.contains(String(tld)) {
+                return nil
+            }
+        }
         return url
     }
     func moveSelection(_ delta: Int) {

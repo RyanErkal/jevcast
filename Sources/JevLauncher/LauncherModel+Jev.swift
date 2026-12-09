@@ -11,6 +11,7 @@ extension LauncherModel {
     /// A whole-name match scores 100. Jev is not asked then.
     static let exactScore = 100.0
     static let replyLifetime: TimeInterval = 600
+    static let replyCacheLimit = 200
     /// Special candidates that change the query instead of running something.
     static let routes: [(id: String, title: String, detail: String, query: (String) -> String)] = [
         ("route:files", "Find files", "Search files and folders by name, kind, folder, and date", { "find " + $0 }),
@@ -68,11 +69,12 @@ extension LauncherModel {
             return
         }
         guard !Task.isCancelled, visible, revision == current else { return }
-        let (candidates, ids) = jevCandidates()
+        let allEntries = preferences.jevLayered ? jevEntries(limit: .max) : jevEntries(limit: Self.jevCandidateLimit)
+        let (candidates, ids) = Self.opaque(Array(allEntries.prefix(Self.jevCandidateLimit)))
         aiStatus = Self.interpreting
         do {
             let chosen = try await preferences.jevLayered
-                ? layeredChoice(text, candidates: candidates, ids: ids, key: key, revision: current)
+                ? layeredChoice(text, candidates: candidates, ids: ids, allEntries: allEntries, key: key, revision: current)
                 : jev.choose(query: text, candidates: candidates, apiKey: key).flatMap { ids[$0] }
             guard !Task.isCancelled, visible, self.revision == current else { return }
             if chosen == Self.clockCandidateID {
@@ -88,7 +90,7 @@ extension LauncherModel {
                 return
             }
             // A pick that moves an app Jev chose is not cached: the ID alone would move the active window.
-            if jevWindowTarget == nil { replyCache[LearnedIntents.normalize(text)] = (chosen, Date()) }
+            if jevWindowTarget == nil { cacheReply(chosen, for: LearnedIntents.normalize(text)) }
             aiStatus = chosen == nil ? "No clear AI match" : "Jev matched"
             guard let chosen else { return }
             guard canPromote(chosen) else { aiStatus = manualSelection ? "" : "Kept local match"; return }
@@ -170,8 +172,20 @@ extension LauncherModel {
     /// Two quick questions at once: the single-list pick, and which kind of request this is. When
     /// they agree, the pick stands at no extra wait. When they differ, Jev chooses again among
     /// every candidate of that kind. A window move that names an app asks which app, last.
-    func layeredChoice(_ text: String, candidates: [JevCandidate], ids: [String: String], key: String, revision current: UUID) async throws -> String? {
-        let everything = jevEntries(limit: .max)
+    func cacheReply(_ id: String?, for key: String, now: Date = Date()) {
+        replyCache[key] = (id, now)
+        guard replyCache.count > Self.replyCacheLimit else { return }
+        replyCache = replyCache.filter { now.timeIntervalSince($0.value.at) < Self.replyLifetime }
+        if replyCache.count > Self.replyCacheLimit {
+            let keep = replyCache.sorted { $0.value.at > $1.value.at }.prefix(Self.replyCacheLimit)
+            replyCache = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
+        }
+    }
+
+    func layeredChoice(_ text: String, candidates: [JevCandidate], ids: [String: String],
+                       allEntries: [(id: String, title: String, detail: String)]? = nil,
+                       key: String, revision current: UUID) async throws -> String? {
+        let everything = allEntries ?? jevEntries(limit: .max)
         // One lookup per candidate, not one per kind.
         let panes = Set(catalogue.entries.filter { $0.launchURL != nil }.map(\.id))
         let kindOf = Dictionary(everything.map { ($0.id, jevKind(of: $0.id, settingsPanes: panes)) }, uniquingKeysWith: { first, _ in first })
@@ -286,7 +300,7 @@ extension LauncherModel {
     func promote(_ chosen: String, remembered: Bool) {
         guard canPromote(chosen) else { return }
         if chosen == Self.portsCandidateID {
-            loadPorts(PortQuery(port: PortQuery.firstPort(in: query)), revision: revision, promoteFirst: true)
+            loadPorts(PortQuery(port: PortQuery.firstPort(in: query)), revision: revision, promoteFirst: true, delay: 0)
             return
         }
         if let route = Self.routes.first(where: { $0.id == chosen }) {

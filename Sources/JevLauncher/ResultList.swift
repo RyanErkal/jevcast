@@ -308,7 +308,11 @@ private final class ResultCell: NSTableCellView {
 /// Icon disk reads do not hold up typing or the first panel frame.
 private final class IconCache: @unchecked Sendable {
     static let shared = IconCache()
-    private let cache = NSCache<NSString, NSImage>()
+    private let cache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 256
+        return cache
+    }()
     private let queue = DispatchQueue(label: "JevLauncher.icons", qos: .utility)
     func load(_ path: String, completion: @escaping (NSImage) -> Void) {
         if let image = cache.object(forKey: path as NSString) { completion(image); return }

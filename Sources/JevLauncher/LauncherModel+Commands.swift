@@ -4,10 +4,11 @@ import LauncherCore
 /// Built-in commands, the user's own commands, and the port lookup.
 extension LauncherModel {
     /// Built-in and custom command rows that match the query by name or alias.
-    func commandRows(_ q: String) -> [LauncherResult] {
+    func commandRows(_ q: String, query: SearchRanking.Query? = nil) -> [LauncherResult] {
+        let query = query ?? SearchRanking.Query(q)
         var rows: [LauncherResult] = []
-        for command in SystemCommands.all {
-            guard let score = SearchRanking.score(query: q, title: command.title, aliases: command.aliases) else { continue }
+        for (command, candidate) in AppSearchIndex.systemCommandCandidates {
+            guard let score = SearchRanking.score(query: query, candidate: candidate) else { continue }
             rows.append(Self.systemRow(command, score: score * 100))
         }
         for command in preferences.customCommands {
@@ -20,7 +21,7 @@ extension LauncherModel {
                     continue
                 }
             }
-            guard let score = SearchRanking.score(query: q, title: command.name) else { continue }
+            guard let score = appSearchIndex.scoreAction(id: "custom:" + command.id, title: command.name, query: query) else { continue }
             rows.append(Self.customRow(command, score: score * 100))
         }
         return rows
@@ -106,16 +107,19 @@ extension LauncherModel {
 
     /// Runs lsof and ps off the main thread, then refreshes CPU and memory every two seconds
     /// while the list is open. `promoteFirst` puts the first listener at the top, for a Jev match.
-    func loadPorts(_ query: PortQuery, revision current: UUID, promoteFirst: Bool) {
+    func loadPorts(_ query: PortQuery, revision current: UUID, promoteFirst: Bool, delay: UInt64 = 120_000_000) {
+        portTask?.cancel()
         portQuery = query; isLoadingPorts = true; listeners = []; portDetails = [:]
         rebuild()
-        Task { [weak self] in
+        portTask = Task { [weak self] in
+            if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
             var first = true
-            while let self, self.visible, self.revision == current {
+            while !Task.isCancelled, let self, self.visible, self.revision == current {
                 let found = await CommandRunner.listeningPorts()
+                guard !Task.isCancelled, self.visible, self.revision == current else { return }
                 let matching = query.port.map { port in found.filter { $0.port == port } } ?? found
                 let details = await CommandRunner.processDetails(Array(Set(matching.map(\.pid))))
-                guard self.visible, self.revision == current else { return }
+                guard !Task.isCancelled, self.visible, self.revision == current else { return }
                 self.listeners = matching
                 self.portDetails = details
                 self.isLoadingPorts = false

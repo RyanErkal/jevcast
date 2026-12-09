@@ -46,27 +46,30 @@ enum FrontContext: Equatable {
             let paths = output.components(separatedBy: TabScripts.record).map { $0.trimmingCharacters(in: .newlines) }.filter { !$0.isEmpty }
             if !paths.isEmpty { return .files(paths) }
         }
-        if let text = selectedText(pid: app.processIdentifier), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if let text = await selectedText(pid: app.processIdentifier), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return .text(text, app: app.localizedName ?? "the app")
         }
         return nil
     }
 
-    /// The selected text in an app's focused element, through Accessibility.
-    @MainActor static func selectedText(pid: pid_t) -> String? {
+    /// The selected text in an app's focused element, through Accessibility, read off the main thread
+    /// so a slow front app never stalls the user's first keystroke.
+    static func selectedText(pid: pid_t) async -> String? {
         guard AXIsProcessTrusted() else { return nil }
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.25)
-        var focused: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
-              let value = focused, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        let element = value as! AXUIElement
-        // Each element keeps its own timeout, so a slow app cannot hold the launcher.
-        AXUIElementSetMessagingTimeout(element, 0.25)
-        var selected: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &selected) == .success else { return nil }
-        // The whole selection is kept, so a rewrite never replaces more than the writing model saw.
-        return (selected as? String).map { String($0.prefix(1_000_000)) }
+        return await Task.detached(priority: .userInitiated) { () -> String? in
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.25)
+            var focused: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+                  let value = focused, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+            let element = value as! AXUIElement
+            // Each element keeps its own timeout, so a slow app cannot hold the launcher.
+            AXUIElementSetMessagingTimeout(element, 0.25)
+            var selected: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &selected) == .success else { return nil }
+            // The whole selection is kept, so a rewrite never replaces more than the writing model saw.
+            return (selected as? String).map { String($0.prefix(1_000_000)) }
+        }.value
     }
 
     /// What the rows show as "this": the page title, the file names, or the start of the text.

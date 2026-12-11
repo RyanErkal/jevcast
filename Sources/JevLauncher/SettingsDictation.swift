@@ -13,7 +13,7 @@ struct DictationSettings: View {
 
     var body: some View {
         Section {
-            Toggle("Dictation", isOn: $preferences.dictationEnabled)
+            Toggle("Enable dictation", isOn: $preferences.dictationEnabled)
             if let preparing = dictation.preparing { Text(preparing).font(.caption).foregroundStyle(.secondary) }
             Picker("Shortcut", selection: $dictation.options.key) {
                 ForEach(DictationOptions.Key.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -45,7 +45,7 @@ struct DictationSettings: View {
                 Button("Writing Settings…", action: openAIWritingSettings)
             }
         } header: { Text("Dictation") } footer: {
-            Text("\(shortcutHint) For English formatting, say “new paragraph”, “bullet point” or “question mark”. Audio stays in memory on this Mac. AI clean-up sends text only when allowed.")
+            InfoCaption(shortcutHint, detail: "For English formatting, say “new paragraph”, “bullet point” or “question mark”. Audio stays on this Mac. AI clean-up sends text only when allowed.")
         }
         .sheet(isPresented: $showDictionary) { dictionarySheet }
         Section {
@@ -57,7 +57,7 @@ struct DictationSettings: View {
                     Button("Delete All", role: .destructive) { dictation.deleteHistory() }
                 }
         } header: { Text("History") } footer: {
-            Text("Type “dictation history” in the launcher to search, edit or paste a transcript.")
+            Text("Type “dictation history” in the launcher to search, edit or paste a transcript.").settingsNote()
         }
     }
 

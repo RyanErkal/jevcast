@@ -320,7 +320,10 @@ final class LauncherModel: ObservableObject {
     }
     func begin() {
         applicationLaunchToken = nil; launchingAppID = nil
-        let targetApp = NSWorkspace.shared.frontmostApplication
+        // The target also supplies browser titles, selection text and menu actions.
+        // A demo label alone cannot isolate those results from the user's desktop.
+        let isolated = UISnapshots.directory != nil || NSClassFromString("XCTestCase") != nil
+        let targetApp = isolated ? nil : NSWorkspace.shared.frontmostApplication
         targetName = targetApp?.localizedName ?? "Active Window"
         windows.clearTarget()
         windows.gap = preferences.gap
@@ -336,8 +339,9 @@ final class LauncherModel: ObservableObject {
         appSearchIndex.clearActions()
         contextApp = targetApp; contextState = .none
         rebuild()
-        ShortcutsCatalogue.shared.refreshIfStale()
         startWork?.cancel()
+        guard !isolated else { return }
+        ShortcutsCatalogue.shared.refreshIfStale()
         startWork = Task { [weak self] in
             await Task.yield()
             guard !Task.isCancelled, let self, self.visible else { return }

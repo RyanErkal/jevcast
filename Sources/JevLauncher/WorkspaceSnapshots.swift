@@ -12,6 +12,8 @@ enum WorkspaceSnapshots {
         let fixtures: [(String, LauncherPage, NSSize)] = [
             ("window-mail", MailSnapshots.statusPage(MailSnapshots.workspace()), .init(width: 1250, height: 780)),
             ("window-mail-compact", MailSnapshots.statusPage(MailSnapshots.workspace()), .init(width: 860, height: 580)),
+            ("window-mail-light", MailSnapshots.statusPage(MailSnapshots.workspace()), .init(width: 1100, height: 710)),
+            ("window-mail-actions", MailSnapshots.statusPage(MailSnapshots.workspace()), .init(width: 980, height: 650)),
             ("window-calendar", calendar, .init(width: 1250, height: 780)),
             ("window-calendar-compact", calendar, .init(width: 860, height: 580))
         ]
@@ -24,22 +26,9 @@ enum WorkspaceSnapshots {
             }
             let (name, page, size) = fixtures[index]
             if name == "window-calendar-compact" { calendar.beginCreate() }
-            let field = NSSearchField()
-            field.placeholderString = "Search " + page.id.title
-            let view = PageWindowContent(page: page, field: field, switchPage: {})
-            let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.alphaValue = 0
-            window.ignoresMouseEvents = true
-            let hosting = NSHostingView(rootView: view)
-            hosting.sizingOptions = []
-            window.contentView = hosting
-            window.orderFrontRegardless()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-                UISnapshots.write(hosting, name: name, to: directory)
-                window.orderOut(nil)
-                render(index + 1)
-            }
+            let workspace = PageWindow(make: { _ in page }, settings: {}, switchPage: {})
+            if name.hasSuffix("-actions") { workspace.toggleActions() }
+            workspace.renderDemo(size: size, name: name, directory: directory) { render(index + 1) }
         }
         render(0)
     }

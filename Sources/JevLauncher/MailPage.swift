@@ -3,19 +3,13 @@ import Combine
 import SwiftUI
 import LauncherCore
 
-/// Mail workspace: the mailbox sidebar, the message list, and the selected
-/// message or the open draft. ↑↓ move and preview, a message you move to is marked read, Return or
-/// a double click reads it across the panel, Space pages through it, ⌫ deletes, and ⌘N writes a
-/// new message. Letters always type in the filter, so replies use Apple Mail's keys: ⌘R, ⇧⌘R, and
-/// ⇧⌘F to forward. A reply is written in the panel: the panel is the key window, so text boxes
-/// take typing without activating the app.
+/// The mailbox sidebar, message list and reader or draft share one page. Search has its
+/// own responder in PageWindow and only takes focus when explicitly requested.
 @MainActor
 final class MailPage: ObservableObject, LauncherPage {
     let id = ViewID.mail
     /// Nil for snapshot runs, which show the empty inbox and never read Mail.
     let mail: MailModel?
-    /// Gives the keys back to the filter field, such as after the composer closes.
-    let focusFilter: (() -> Void)?
     /// Empties the launcher's search field, which is Mail's filter.
     let clearQuery: (() -> Void)?
     let accountCenter: NativeMailCenter
@@ -57,9 +51,9 @@ final class MailPage: ObservableObject, LauncherPage {
         return editor.selectedRanges.contains { $0.rangeValue.length > 0 }
     }
 
-    init(mail: MailModel?, focusFilter: (() -> Void)? = nil, clearQuery: (() -> Void)? = nil, accountCenter: NativeMailCenter? = nil,
+    init(mail: MailModel?, clearQuery: (() -> Void)? = nil, accountCenter: NativeMailCenter? = nil,
          features: MailFeatureCenter? = nil, sidebarDefaults: UserDefaults? = nil) {
-        self.mail = mail; self.focusFilter = focusFilter; self.clearQuery = clearQuery
+        self.mail = mail; self.clearQuery = clearQuery
         self.features = features
         self.sidebarDefaults = sidebarDefaults
         showsSidebar = sidebarDefaults?.object(forKey: MailReading.sidebarKey) as? Bool ?? true
@@ -157,8 +151,6 @@ final class MailPage: ObservableObject, LauncherPage {
         guard let mail else { return }
         mail.select(rowID, byUser: true)
         keepDraft()
-        // A click gives the list the keys; letters type in the filter again.
-        if !composing { DispatchQueue.main.async { [weak self] in self?.focusFilter?() } }
     }
 
     /// A plain click on a row, also on the row already selected. When the click changed the
@@ -209,8 +201,8 @@ final class MailPage: ObservableObject, LauncherPage {
 
     /// Space pages down through the message while the filter is empty, and goes to the next
     /// message at its end; ⇧Space pages up. ⌘+, ⌘−, and ⌘0 change the text size. ⌘N writes a new
-    /// message, ⌘R replies, ⇧⌘R replies to all, and ⇧⌘F forwards, as in Apple Mail; plain letters
-    /// always type in the filter. Keys are read as characters, so they match the key caps on every layout.
+    /// message, ⌘R replies, ⇧⌘R replies to all, and ⇧⌘F forwards, as in Apple Mail.
+    /// Keys are read as characters, so they match the key caps on every layout.
     func handleEvent(_ event: NSEvent) -> Bool {
         // ⇧⌘⌫ is Discard while writing. With no composer open it does nothing here, so a second
         // press after Discard closed a draft never reaches Delete.
@@ -418,12 +410,7 @@ private struct MailPageView: View {
         Group {
             if ready { MailWorkspace(page: page, mail: mail) } else { MailSetupView(model: mail, needsAccess: needsAccess) }
         }
-        // The filter takes the keys again once the composer closes or steps aside, or a mailbox is picked.
-        .onChange(of: page.composing) { _, now in if !now { DispatchQueue.main.async { page.focusFilter?() } } }
-        .onChange(of: mail.place) { _, _ in
-            page.accountDetailsID = nil
-            if !page.composing { DispatchQueue.main.async { page.focusFilter?() } }
-        }
+        .onChange(of: mail.place) { _, _ in page.accountDetailsID = nil }
         .modifier(MailFolderPrompt(model: mail))
         .modifier(MailSenderDeletePrompt(model: mail))
         // Above the composer's footer while one is open, so the note never covers Send.

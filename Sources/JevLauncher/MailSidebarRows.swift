@@ -14,9 +14,9 @@ struct MailSidebarRow: View {
         HStack(spacing: 0) {
             Button(action: action) {
                 HStack(spacing: 7) {
-                    Image(systemName: symbol).font(.system(size: 12))
-                        .frame(width: 16).foregroundStyle(Color.accentColor)
-                    Text(title).font(.system(size: 13)).lineLimit(1)
+                    Image(systemName: symbol).font(.system(size: 13, weight: selected ? .semibold : .regular))
+                        .frame(width: 17).foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                    Text(title).font(.system(size: 13, weight: selected ? .semibold : .regular)).lineLimit(1)
                     Spacer(minLength: 4)
                     if count > 0 {
                         // 33,009 shows "33K"; the exact count is in the tooltip and the spoken value.
@@ -28,7 +28,7 @@ struct MailSidebarRow: View {
                     }
                 }
                 .padding(.leading, 8).padding(.trailing, expanded == nil ? 8 : 0)
-                .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26)
+                .frame(maxWidth: .infinity, minHeight: 31, maxHeight: 31)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -38,16 +38,16 @@ struct MailSidebarRow: View {
                 Button { expanded.wrappedValue.toggle() } label: {
                     Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.right")
                         .font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
-                        .frame(width: 20, height: 26).contentShape(Rectangle())
+                        .frame(width: 20, height: 31).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel((expanded.wrappedValue ? "Collapse " : "Expand ") + title)
                 .accessibilityValue(expanded.wrappedValue ? "Expanded" : "Collapsed")
             }
         }
-        .frame(height: 26)
+        .frame(height: 31)
         .background(selected ? Color.accentColor.opacity(0.14) : hovered ? Color.primary.opacity(0.04) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 6))
+                    in: RoundedRectangle(cornerRadius: 8))
         .onHover { hovered = $0 }
     }
 }
@@ -101,7 +101,7 @@ struct MailSidebarHeading: View {
     let title: String
     var body: some View {
         Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, minHeight: 22, maxHeight: 22, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26, alignment: .leading)
             .padding(.horizontal, 8).accessibilityAddTraits(.isHeader)
     }
 }

@@ -4,6 +4,13 @@ import Contacts
 import EventKit
 import SwiftUI
 
+extension Text {
+    func settingsNote() -> some View {
+        font(.caption).foregroundStyle(.secondary)
+            .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 /// A one-line caption with the full explanation behind an ⓘ popover, so panes stay short.
 struct InfoCaption: View {
     let text: String
@@ -21,6 +28,8 @@ struct InfoCaption: View {
                         .fixedSize(horizontal: false, vertical: true).padding(12)
                 }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .multilineTextAlignment(.leading)
     }
 }
 
@@ -90,19 +99,5 @@ struct SourcePermissionRow: View {
         }
         .onAppear { granted = kind.isGranted }
         .onReceive(refresh) { _ in granted = kind.isGranted }
-    }
-}
-
-/// A segmented picker for panes with several parts. The choice is stored, so the
-/// window's height probe renders the same part the user sees.
-struct PaneSections<Part: Hashable & CaseIterable & RawRepresentable>: View where Part.AllCases: RandomAccessCollection, Part.RawValue == String {
-    @Binding var selection: Part
-    var parts: [Part]? = nil
-    var body: some View {
-        Picker("", selection: $selection) {
-            ForEach(parts ?? Array(Part.allCases), id: \.self) { Text($0.rawValue).tag($0) }
-        }
-        .pickerStyle(.segmented).labelsHidden()
-        .frame(maxWidth: .infinity)
     }
 }

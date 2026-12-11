@@ -18,6 +18,7 @@ struct MailConversationSummaryRow: View, Equatable {
     /// The search words, marked where they occur.
     var highlight = ""
     var selection = MailRowHighlight.none
+    var compact = false
     /// The buttons under the pointer, such as Archive, Delete, and Read.
     var hoverActions: [MailRowAction] = []
     var act: (MailRowAction) -> Void = { _ in }
@@ -28,17 +29,17 @@ struct MailConversationSummaryRow: View, Equatable {
 
     nonisolated static func == (lhs: MailConversationSummaryRow, rhs: MailConversationSummaryRow) -> Bool {
         lhs.conversation == rhs.conversation && lhs.isVIP == rhs.isVIP && lhs.accountTitle == rhs.accountTitle && lhs.highlight == rhs.highlight
-            && lhs.selection == rhs.selection && lhs.hoverActions == rhs.hoverActions && lhs.day == rhs.day
+            && lhs.selection == rhs.selection && lhs.compact == rhs.compact && lhs.hoverActions == rhs.hoverActions && lhs.day == rhs.day
     }
 
     var body: some View {
         let summary = conversation.latest.summary
         HStack(alignment: .top, spacing: 8) {
             Circle().fill(conversation.hasUnread ? Color.accentColor : Color.clear).frame(width: 7, height: 7).padding(.top, 6)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(marked(summary.sender))
-                        .font(.system(size: MailStyle.sender, weight: conversation.hasUnread ? .semibold : .regular)).lineLimit(1)
+                        .font(.system(size: MailStyle.sender, weight: conversation.hasUnread ? .bold : .medium)).lineLimit(1)
                     Spacer(minLength: 6)
                     if isVIP { Image(systemName: "star.fill").foregroundStyle(.yellow).font(.caption) }
                     if conversation.messages.count > 1 {
@@ -48,7 +49,7 @@ struct MailConversationSummaryRow: View, Equatable {
                     if conversation.hasAttachments { Image(systemName: "paperclip").font(.caption).foregroundStyle(quiet(.secondary)) }
                     if conversation.isFlagged { Image(systemName: "flag.fill").font(.caption).foregroundStyle(.orange) }
                     // The date keeps its place: the buttons under the pointer lie over it.
-                    Text(MailRow.date(summary.date)).font(.system(size: MailStyle.meta)).foregroundStyle(quiet(.secondary))
+                    Text(MailRow.date(summary.date)).font(.system(size: MailStyle.meta)).monospacedDigit().foregroundStyle(quiet(.secondary))
                 }
                 .overlay(alignment: .trailing) {
                     if (hovering || hoverPreview == summary.rowID), !hoverActions.isEmpty {
@@ -61,13 +62,13 @@ struct MailConversationSummaryRow: View, Equatable {
                     .lineLimit(1)
                     .help(accountTitle ?? "")
                 let preview = Self.preview(summary.snippet)
-                if !preview.isEmpty {
+                if !compact && !preview.isEmpty {
                     Text(marked(preview)).font(.system(size: MailStyle.preview))
                         .foregroundStyle(quiet(conversation.hasUnread ? MailListWash.unreadPreview : MailListWash.readPreview)).lineLimit(1)
                 }
             }
         }
-        .padding(.vertical, 4).contentShape(Rectangle())
+        .padding(.vertical, compact ? 4 : 7).contentShape(Rectangle())
         .onHover { hovering = $0 }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)

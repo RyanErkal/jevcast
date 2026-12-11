@@ -3,9 +3,13 @@ import SwiftUI
 
 /// One long-lived window per workspace. Its filter and key focus are independent of the launcher.
 @MainActor
-final class PageWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
+final class PageWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSToolbarDelegate {
     private let window: NSWindow
-    private let field = NSSearchField()
+    private let field = WorkspaceField(string: "")
+    private let search = WorkspaceSearchState()
+    let palette = WorkspaceActions()
+    private let switchPage: () -> Void
+    private let settings: () -> Void
     let page: LauncherPage
     private(set) var opened = false
     private var mail: MailModel? { (page as? MailPage)?.mail }
@@ -13,7 +17,9 @@ final class PageWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     var hasUnsavedChanges: Bool { (page as? CalendarPage)?.hasUnsavedChanges == true }
     var onVisibilityChange: ((Bool) -> Void)?
 
-    init(make: (NSSearchField) -> LauncherPage, switchPage: @escaping () -> Void) {
+    init(make: (NSTextField) -> LauncherPage, settings: @escaping () -> Void, switchPage: @escaping () -> Void) {
+        self.switchPage = switchPage
+        self.settings = settings
         let page = make(field)
         self.page = page
         let size = LauncherPanel.viewSize
@@ -26,25 +32,70 @@ final class PageWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         window.title = page.id.title
         window.contentMinSize = NSSize(width: 860, height: 580)
         window.center()
-        window.setFrameAutosaveName("Jevcast." + page.id.rawValue)
+        if UISnapshots.directory == nil { window.setFrameAutosaveName("Jevcast." + page.id.rawValue) }
         field.delegate = self
-        field.placeholderString = "Search " + page.id.title
-        field.sendsSearchStringImmediately = true
-        field.setAccessibilityLabel("Search " + page.id.title)
-        let host = NSHostingView(rootView: PageWindowContent(page: page, field: field, switchPage: switchPage))
+        field.onFocus = { [weak self] in
+            self?.palette.close(restoreFocus: false)
+            self?.search.active = true
+        }
+        field.onChange = { [weak self] in self?.search.filled = !$0.isEmpty }
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: 13)
+        field.usesSingleLineMode = true
+        field.cell?.lineBreakMode = .byTruncatingTail
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let prompt = "Search " + page.id.title
+        field.setAccessibilityLabel(prompt)
+        window.titleVisibility = .hidden
+        let toolbar = NSToolbar(identifier: "Jevcast." + page.id.rawValue)
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        toolbar.centeredItemIdentifiers = [Self.find]
+        window.toolbarStyle = .unified
+        window.toolbar = toolbar
+        let host = WorkspaceHost(rootView: PageWindowContent(page: page, palette: palette))
         host.sizingOptions = []
         window.contentView = host
+        window.initialFirstResponder = host
         window.delegate = self
     }
 
-    func present(activate: Bool = true) {
+    /// Exercise the production toolbar and focus setup without becoming key.
+    func renderDemo(size: NSSize, name: String, directory: String, completion: @escaping () -> Void) {
+        guard UISnapshots.directory != nil, DemoData.isEnabled else { return }
+        window.appearance = NSAppearance(named: name.hasSuffix("-light") ? .aqua : .darkAqua)
+        window.setContentSize(size)
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.orderFrontRegardless()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [self] in
+            if let view = window.contentView {
+                UISnapshots.write(view, name: name, to: directory)
+                if let frame = view.superview {
+                    UISnapshots.write(frame, name: name + "-toolbar", to: directory)
+                }
+            }
+            window.orderOut(nil)
+            completion()
+        }
+    }
+
+    /// Prepare the responder chain before ordering the window, including on session restore.
+    func prepareForDisplay() -> NSWindow {
         if !opened {
             opened = true
             page.opened()
             page.filter(field.stringValue)
             onVisibilityChange?(true)
-            if !page.isTyping { window.initialFirstResponder = field }
+            if !page.isTyping { window.makeFirstResponder(window.contentView) }
         }
+        return window
+    }
+
+    func present(activate: Bool = true) {
+        let window = prepareForDisplay()
         if activate {
             if window.isMiniaturized { window.deminiaturize(nil) }
             Frontmost.show(window)
@@ -71,10 +122,13 @@ final class PageWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     }
     func windowWillClose(_ notification: Notification) {
         opened = false
+        palette.close()
         page.closed(handingOff: false)
         onVisibilityChange?(false)
     }
+    func controlTextDidEndEditing(_ notification: Notification) { search.active = false }
     func controlTextDidChange(_ notification: Notification) {
+        search.filled = !field.stringValue.isEmpty
         guard (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
         page.filter(field.stringValue)
     }
@@ -82,40 +136,135 @@ final class PageWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     func handle(_ event: NSEvent) -> Bool {
         guard opened, event.window === window, window.attachedSheet == nil else { return false }
         if let editor = window.firstResponder as? NSTextView, editor.hasMarkedText() { return false }
-        if event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
-           event.charactersIgnoringModifiers == "f", !page.isTyping {
-            window.makeFirstResponder(field)
-            field.selectText(nil)
+        let command = event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command
+        if command && event.charactersIgnoringModifiers == "k" {
+            if !event.isARepeat { toggleActions() }
             return true
         }
-        return PageKeys.handle(event, page: page, query: field.stringValue) { window.performClose(nil) }
+        if command && event.charactersIgnoringModifiers == "f", !page.isTyping {
+            focusSearch()
+            return true
+        }
+        if palette.visible { return palette.handle(event) }
+        // The search editor owns Space, Delete, Undo and text navigation, even when empty.
+        // Return returns to the filtered results. Escape clears search before closing a window.
+        if field.currentEditor() != nil {
+            switch event.keyCode {
+            case 53: clearSearch()
+            case 36, 76: leaveSearch()
+            case 125, 126:
+                leaveSearch()
+                return page.handle(event.keyCode == 125 ? .down : .up)
+            default: return false
+            }
+            return true
+        }
+        if event.keyCode == 53 && event.isARepeat { return true }
+        if event.keyCode == 53, !page.isTyping, !field.stringValue.isEmpty { clearSearch(); return true }
+        if event.keyCode == 48 { return false }
+        return PageKeys.handle(event, page: page, query: "") { window.performClose(nil) }
     }
+    private func leaveSearch() {
+        search.active = false
+        window.makeFirstResponder(window.contentView)
+    }
+
+    private func clearSearch() {
+        field.stringValue = ""
+        page.filter("")
+        leaveSearch()
+    }
+
+    private func focusSearch() {
+        palette.close()
+        window.makeFirstResponder(field)
+        field.selectText(nil)
+    }
+
+    func toggleActions() {
+        if palette.visible { palette.close(); return }
+        let other: ViewID = page.id == .calendar ? .mail : .calendar
+        var items = WorkspaceAction.items(for: page)
+        items += [
+            WorkspaceAction("Search " + page.id.title, "magnifyingglass", page.isTyping ? "" : "⌘F") { [weak self] in self?.focusSearch() },
+            WorkspaceAction("Show " + other.title, other.symbol, run: switchPage),
+            WorkspaceAction(page.id.title + " Settings", "gearshape", run: settings)
+        ]
+        let calendar = page as? CalendarPage
+        let selection = mail?.selectedID, rows = mail?.selectedConversationRowIDs, folder = mail?.place
+        let event = calendar?.selectedEvent, typing = page.isTyping
+        palette.open(items, valid: { [weak self] in
+            guard let self else { return false }
+            return self.page.isTyping == typing && self.mail?.selectedID == selection
+                && self.mail?.selectedConversationRowIDs == rows && self.mail?.place == folder
+                && calendar?.selectedEvent == event && calendar?.deleting == nil
+        }) { [weak self] in
+            guard let self else { return }
+            self.window.makeFirstResponder(self.window.contentView)
+        }
+    }
+
+    private static let tabs = NSToolbarItem.Identifier("workspace.tabs")
+    private static let find = NSToolbarItem.Identifier("workspace.find")
+    private static let tools = NSToolbarItem.Identifier("workspace.tools")
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [Self.tabs, .flexibleSpace, Self.find, .flexibleSpace, Self.tools]
+    }
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        let item = NSToolbarItem(itemIdentifier: id)
+        switch id {
+        case Self.tabs:
+            item.label = "Mail and Calendar"
+            item.view = NSHostingView(rootView: WorkspaceTabs(current: page.id) { [weak self] _ in self?.palette.close(); self?.switchPage() })
+        case Self.find:
+            item.label = "Search"
+            item.view = NSHostingView(rootView: WorkspaceSearch(field: field, prompt: "Search " + page.id.title, state: search,
+                focus: { [weak self] in self?.focusSearch() }, clear: { [weak self] in self?.clearSearch() }))
+        case Self.tools:
+            item.label = "Actions and settings"
+            item.view = NSHostingView(rootView: WorkspaceTools(palette: palette,
+                actions: { [weak self] in self?.toggleActions() }, settings: { [weak self] in self?.palette.close(); self?.settings() }))
+        default: return nil
+        }
+        // With the current SDK, AppKit otherwise adds a second glass capsule around
+        // each custom group. Set this explicitly after installing the hosted view.
+        item.isBordered = false
+        return item
+    }
+}
+
+/// AppKit can focus an empty field before any text changes. External mail links also
+/// clear the search programmatically, without sending a text-edit notification.
+private final class WorkspaceField: NSTextField {
+    var onFocus: (() -> Void)?
+    var onChange: ((String) -> Void)?
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { onFocus?() }
+        return accepted
+    }
+    override var stringValue: String {
+        didSet { onChange?(stringValue) }
+    }
+}
+
+/// Give the window a neutral first responder, even when search is the only text field.
+private final class WorkspaceHost: NSHostingView<PageWindowContent> {
+    override var acceptsFirstResponder: Bool { true }
 }
 
 struct PageWindowContent: View {
     let page: LauncherPage
-    let field: NSSearchField
-    let switchPage: () -> Void
+    @ObservedObject var palette: WorkspaceActions
     var body: some View {
-        let other: ViewID = page.id == .calendar ? .mail : .calendar
-        VStack(spacing: 0) {
-            HStack {
-                WindowSearchField(field: field).frame(maxWidth: 390)
-                Spacer()
-                Button(action: switchPage) { Label(other.title, systemImage: other.symbol) }
-                    .help("Show " + other.title)
-            }
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            Divider()
-            page.content().frame(maxWidth: .infinity, maxHeight: .infinity)
-            Divider()
-            PageFooter(page: page, escapeClosesLauncher: true)
-        }
+        page.content().frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityHidden(palette.visible)
+            .overlay { if palette.visible { WorkspacePalette(model: palette) } }
+            .transaction { if UISnapshots.directory != nil { $0.disablesAnimations = true } }
     }
-}
-
-private struct WindowSearchField: NSViewRepresentable {
-    let field: NSSearchField
-    func makeNSView(context: Context) -> NSSearchField { field }
-    func updateNSView(_ view: NSSearchField, context: Context) {}
 }

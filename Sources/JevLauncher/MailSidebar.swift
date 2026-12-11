@@ -33,7 +33,7 @@ struct MailSidebar: View {
                         accountSection(account)
                     }
                 }
-                .padding(.horizontal, 8).padding(.top, 6).padding(.bottom, 12)
+                .padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 12)
             }
             if model.persistenceProblem != nil {
                 Label("Drafts need attention", systemImage: "exclamationmark.triangle")

@@ -15,7 +15,17 @@ struct MailReaderHeader: View {
     var replies = 1
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(message.subject.isEmpty ? "No subject" : message.subject)
+                .font(.system(size: 21, weight: .semibold)).lineLimit(3).textSelection(.enabled)
+                .accessibilityAddTraits(.isHeader)
+            sender
+        }
+        .padding(.horizontal, 20).padding(.top, 17).padding(.bottom, 15)
+    }
+
+    private var sender: some View {
+        HStack(alignment: .center, spacing: 10) {
             MailAvatar(name: message.senderName, address: message.senderAddress, size: 36)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -33,14 +43,11 @@ struct MailReaderHeader: View {
                         .accessibilityLabel("Sent " + MailDates.full(message.date))
                 }
                 .textSelection(.enabled)
-                Text(message.subject.isEmpty ? "No subject" : message.subject)
-                    .font(.system(size: MailStyle.subjectTitle, weight: .semibold)).lineLimit(2).textSelection(.enabled)
                 Text(recipients ?? " ").font(.system(size: MailStyle.meta)).foregroundStyle(.secondary).lineLimit(1)
                     .help(recipients ?? "")
                     .accessibilityHidden(recipients == nil)
             }
         }
-        .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)
     }
 
     /// "To: …" and "Cc: …" on one line, or a count of replies in a conversation.

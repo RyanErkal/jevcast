@@ -162,8 +162,7 @@ private final class ResultsTable: NSTableView {
     }
 }
 
-/// Neutral rounded wash for the selected row, as in Spotlight and Raycast:
-/// white at 10% in a dark appearance, black at 6% in a light one. The row
+/// Selected rows use the system accent with less tint in light appearance. The row
 /// includes the table's row spacing, so the wash insets by half of it.
 private final class ResultRowView: NSTableRowView {
     override var isEmphasized: Bool { get { false } set {} }
@@ -172,18 +171,21 @@ private final class ResultRowView: NSTableRowView {
         guard selectionHighlightStyle != .none else { return }
         let inset = bounds.insetBy(dx: 0, dy: LauncherMetrics.rowSpacing / 2)
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        (dark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.06)).setFill()
-        NSBezierPath(roundedRect: inset, xRadius: LauncherMetrics.highlightRadius, yRadius: LauncherMetrics.highlightRadius).fill()
+        let selection = NSBezierPath(roundedRect: inset.insetBy(dx: 0.5, dy: 0.5), xRadius: LauncherMetrics.highlightRadius, yRadius: LauncherMetrics.highlightRadius)
+        NSColor.controlAccentColor.withAlphaComponent(dark ? 0.18 : 0.10).setFill()
+        selection.fill()
+        NSColor.controlAccentColor.withAlphaComponent(dark ? 0.25 : 0.16).setStroke()
+        selection.stroke()
     }
 }
 
-/// Small tertiary group label, such as "Applications". Not selectable.
+/// Small group label, such as "Applications". Not selectable.
 private final class SectionCell: NSTableCellView {
     private let label = NSTextField(labelWithString: "")
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         label.font = .systemFont(ofSize: LauncherMetrics.sectionLabelSize, weight: .medium)
-        label.textColor = .tertiaryLabelColor
+        label.textColor = .secondaryLabelColor
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         NSLayoutConstraint.activate([
@@ -213,7 +215,7 @@ private final class ResultCell: NSTableCellView {
     init(twoLine: Bool) {
         self.twoLine = twoLine
         super.init(frame: .zero)
-        titleLabel.font = .systemFont(ofSize: LauncherMetrics.titleSize)
+        titleLabel.font = .systemFont(ofSize: LauncherMetrics.titleSize, weight: .medium)
         detailLabel.font = .systemFont(ofSize: twoLine ? LauncherMetrics.subtitleSize : LauncherMetrics.accessorySize)
         titleLabel.lineBreakMode = twoLine ? .byTruncatingTail : .byTruncatingMiddle
         detailLabel.lineBreakMode = .byTruncatingMiddle
@@ -265,7 +267,7 @@ private final class ResultCell: NSTableCellView {
     }
     override init(frame frameRect: NSRect) { fatalError("Use init(twoLine:)") }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    /// Selection is a neutral wash, so text keeps its normal colours on the
+    /// Selection is a subtle accent wash, so text keeps its normal colours on the
     /// selected row: the table's emphasized style never reaches the labels.
     override var backgroundStyle: NSView.BackgroundStyle {
         get { .normal }
@@ -273,7 +275,7 @@ private final class ResultCell: NSTableCellView {
     }
     private func applyColors() {
         titleLabel.textColor = isStale ? .tertiaryLabelColor : .labelColor
-        detailLabel.textColor = twoLine && !isStale ? .secondaryLabelColor : .tertiaryLabelColor
+        detailLabel.textColor = isStale ? .tertiaryLabelColor : .secondaryLabelColor
         icon.contentTintColor = showsSymbol ? .secondaryLabelColor : nil
         icon.alphaValue = isStale ? 0.5 : 1
     }

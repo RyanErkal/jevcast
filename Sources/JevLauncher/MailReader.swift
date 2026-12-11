@@ -24,7 +24,7 @@ struct MailReader: View {
                                  replies: conversation?.messages.count ?? 1)
                 if let detail = model.detail, !detail.attachments.isEmpty {
                     MailReceivedAttachments(model: model, message: message, detail: detail)
-                        .padding(.horizontal, 14).padding(.bottom, 10)
+                        .padding(.horizontal, 20).padding(.bottom, 14)
                 }
                 Divider()
                 // An invitation shows as a card with its answer buttons, above the message.
@@ -79,10 +79,10 @@ struct MailReader: View {
             } else {
                 // Plain text wraps at a width that reads well, however wide the pane is.
                 ScrollView(.vertical) {
-                    Text(MailText.linked(detail.readableText)).font(.system(size: MailStyle.body * MailReading.clampZoom(zoom))).lineSpacing(2)
+                    Text(MailText.linked(detail.readableText)).font(.system(size: MailStyle.body * MailReading.clampZoom(zoom))).lineSpacing(4)
                         .textSelection(.enabled)
                         .frame(maxWidth: MailStyle.readingWidth, alignment: .leading)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(20)
                         .background { MailScrollProbe(scroll: model.readerScroll) }
                 }
                 .defaultScrollAnchor(.topLeading)

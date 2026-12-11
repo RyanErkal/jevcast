@@ -24,12 +24,10 @@ struct AISettings: View {
     }
     @ObservedObject var preferences: Preferences
     let model: LauncherModel
-    let resized: () -> Void
-    @AppStorage("settingsAIPart") private var part: Part = .jev
+    let part: Part
 
     var body: some View {
         Form {
-            Section { PaneSections(selection: $part) }
             switch part {
             case .jev: JevSettings(preferences: preferences, keys: model.keys, aiWritingKeys: model.aiWritingKeys)
             case .writing: AIWritingSettings(preferences: preferences, log: model.aiWritingLog, jevKeys: model.keys, aiWritingKeys: model.aiWritingKeys, tasks: model.scheduledBriefs)
@@ -37,7 +35,7 @@ struct AISettings: View {
             }
         }
         .formStyle(.grouped)
-        .onChange(of: part) { _, _ in resized() }
+        .id(part)
     }
 }
 
@@ -45,6 +43,7 @@ struct AISettings: View {
 struct MailSettings: View {
     @ObservedObject var preferences: Preferences
     let openMail: () -> Void
+    @AppStorage("mailCompactRows") private var compactRows = false
     @AppStorage("mailLoadsImages") private var loadsImages = true
     @AppStorage(MailReading.splitKey) private var split = MailReading.Split.balanced.rawValue
     @AppStorage(MailReading.zoomKey) private var zoom = 1.0
@@ -61,6 +60,7 @@ struct MailSettings: View {
                 Picker("Layout", selection: $split) {
                     ForEach(MailReading.Split.allCases, id: \.self) { Text($0.title).tag($0.rawValue) }
                 }
+                Toggle("Compact list without message previews", isOn: $compactRows)
                 LabeledContent("Text size") {
                     HStack {
                         Slider(value: $zoom, in: MailReading.zoomRange, step: 0.05).frame(width: 180)
@@ -75,7 +75,7 @@ struct MailSettings: View {
                 Toggle("Load web images, fonts, and styles", isOn: $loadsImages)
             } header: { Text("Reading") } footer: {
                 InfoCaption("Mail never runs scripts. Senders can see when web images load.",
-                            detail: "HTML mail can load images, fonts, and style sheets from the web. The ⋯ menu above a message changes this too. In the launcher, Space shows the message across the full panel. Escape shows the list again.")
+                            detail: "HTML mail can load images, fonts, and style sheets from the web. The ⋯ menu above a message changes this too. In Mail, Return expands the selected message. Escape shows the list again.")
             }
             if native.backend == .appleMail {
                 Section("Access") {

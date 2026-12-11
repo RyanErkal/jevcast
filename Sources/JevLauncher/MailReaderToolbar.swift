@@ -70,7 +70,7 @@ struct MailReaderToolbar: View {
 
     var body: some View {
         let items = model.readerToolbarItems(features: features, canExpand: expanded != nil)
-        HStack(spacing: 4) {
+        HStack(spacing: 7) {
             ForEach(items, id: \.self) { item in
                 control(item)
                 if item == .more && exporting { ProgressView().controlSize(.small) }
@@ -78,7 +78,7 @@ struct MailReaderToolbar: View {
             }
         }
         .buttonStyle(MailIconButtonStyle()).font(.system(size: 14))
-        .padding(.horizontal, 10).padding(.vertical, 6)
+        .padding(.horizontal, 15).padding(.vertical, 10)
         .sheet(item: $related) { row in MailRelatedMessages(model: model, origin: row) }
     }
 

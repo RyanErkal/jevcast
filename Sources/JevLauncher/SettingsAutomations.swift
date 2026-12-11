@@ -8,12 +8,10 @@ struct AutomationSettingsPane: View {
     enum Part: String, CaseIterable { case runner = "Runner", agents = "Agents", alerts = "Alerts" }
     @ObservedObject var preferences: Preferences
     @ObservedObject var center: AutomationCenter
-    let resized: () -> Void
-    @AppStorage("settingsAutomationsPart") private var part: Part = .runner
+    let part: Part
 
     var body: some View {
         Form {
-            Section { PaneSections(selection: $part) }
             switch part {
             case .runner:
                 RunnerSettingsSection(center: center)
@@ -28,7 +26,7 @@ struct AutomationSettingsPane: View {
             }
         }
         .formStyle(.grouped)
-        .onChange(of: part) { _, _ in resized() }
+        .id(part)
     }
 }
 

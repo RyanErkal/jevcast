@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Settings › Voice: voice input in the launcher, then hold-to-dictate where macOS supports it.
+/// Settings › Voice: dictation where supported, then voice input in the launcher.
 struct VoicePane: View {
     @ObservedObject var preferences: Preferences
     let speech: SpeechService
@@ -10,10 +10,10 @@ struct VoicePane: View {
 
     var body: some View {
         Form {
-            VoiceSettings(preferences: preferences, speech: speech)
             if DictationEngines.isSupported {
                 DictationSettings(preferences: preferences, dictation: dictation, openAIWritingSettings: openAIWritingSettings)
             }
+            VoiceSettings(preferences: preferences, speech: speech)
             MissingPermissions(permissions, changed: resized)
         }
         .formStyle(.grouped)

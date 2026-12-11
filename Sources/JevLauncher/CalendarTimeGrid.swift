@@ -4,8 +4,9 @@ import SwiftUI
 /// Day, 3 Days, and Week: the day headers, all-day events, and a scrolling hourly grid.
 struct CalendarTimeGrid: View {
     @ObservedObject var page: CalendarPage
-    private let rail: CGFloat = 54
-    private let hourHeight: CGFloat = 56
+    private let rail: CGFloat = 62
+    @AppStorage("calendarHourHeight") private var spacing = 62
+    private var hourHeight: CGFloat { [48, 62, 80].contains(spacing) ? CGFloat(spacing) : 62 }
     /// Room above midnight and below the last hour, so their labels are not cut off.
     private let top: CGFloat = 8
     private var calendar: Calendar { .current }
@@ -61,7 +62,7 @@ struct CalendarTimeGrid: View {
 
     private var dayHeaders: some View {
         HStack(spacing: 0) {
-            Text(TimeZone.current.abbreviation() ?? "").font(.system(size: 10)).foregroundStyle(.tertiary)
+            Text(TimeZone.current.abbreviation() ?? "").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                 .frame(width: rail - 10, alignment: .trailing).padding(.trailing, 10)
                 .help(TimeZone.current.identifier.replacingOccurrences(of: "_", with: " "))
             ForEach(page.days, id: \.self) { day in
@@ -69,23 +70,23 @@ struct CalendarTimeGrid: View {
                     .buttonStyle(.plain).help(page.mode == .day ? "" : "Show this day")
             }
         }
-        .frame(height: 40)
+        .frame(height: 49)
     }
 
     @ViewBuilder private func dayLabel(_ day: Date) -> some View {
         let today = calendar.isDateInToday(day)
-        let number = Text(day.formatted(.dateTime.day())).font(.system(size: 13, weight: .semibold)).monospacedDigit()
+        let number = Text(day.formatted(.dateTime.day())).font(.system(size: 15, weight: .semibold)).monospacedDigit()
             .foregroundStyle(today ? Color.white : .primary)
-            .frame(minWidth: 22, minHeight: 22).padding(.horizontal, today ? 2 : 0)
+            .frame(width: 28, height: 28)
             .background(Capsule().fill(today ? Color.accentColor : .clear))
         let weekday = { (style: Date.FormatStyle.Symbol.Weekday) in
             Text(day.formatted(.dateTime.weekday(style))).foregroundStyle(today ? Color.accentColor : .secondary)
         }
         Group {
             if page.days.count <= 3 {
-                HStack(spacing: 6) {
-                    weekday(.wide).font(.system(size: 13, weight: .medium))
+                HStack(spacing: 8) {
                     number
+                    weekday(.wide).font(.system(size: 14, weight: .medium))
                     if page.mode == .day { Text(day.formatted(.dateTime.month(.wide))).font(.system(size: 13)).foregroundStyle(.secondary) }
                     Spacer(minLength: 0)
                 }
@@ -96,7 +97,7 @@ struct CalendarTimeGrid: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
-        .background(today && page.days.count > 1 ? Color.accentColor.opacity(0.04) : .clear)
+        .background(today && page.days.count > 1 ? Color.accentColor.opacity(0.055) : .clear)
     }
 
     private var allDayRows: Int { min(3, page.days.map { page.events(on: $0).filter(\.allDay).count }.max() ?? 0) }
@@ -118,14 +119,14 @@ struct CalendarTimeGrid: View {
                 }
                 .padding(.horizontal, 3).padding(.vertical, 5)
                 .frame(maxWidth: .infinity, minHeight: CGFloat(allDayRows) * 22 + 10, alignment: .top)
-                .background(calendar.isDateInToday(day) && page.days.count > 1 ? Color.accentColor.opacity(0.04) : .clear)
+                .background(calendar.isDateInToday(day) && page.days.count > 1 ? Color.accentColor.opacity(0.055) : .clear)
             }
         }
     }
 
     @ViewBuilder private func todayTint(dayWidth: CGFloat, height: CGFloat) -> some View {
         if page.days.count > 1, let index = page.days.firstIndex(where: calendar.isDateInToday) {
-            Rectangle().fill(Color.accentColor.opacity(0.04)).frame(width: dayWidth, height: height)
+            Rectangle().fill(Color.accentColor.opacity(0.055)).frame(width: dayWidth, height: height)
                 .offset(x: CGFloat(index) * dayWidth).allowsHitTesting(false)
         }
     }
@@ -166,7 +167,7 @@ struct CalendarTimeGrid: View {
                 let y = top + CGFloat(hour) * hourHeight
                 if current.map({ abs($0.y - y) >= 11 }) ?? true {
                     Text((calendar.date(byAdding: .hour, value: hour % 24, to: midnight) ?? midnight).formatted(date: .omitted, time: .shortened))
-                        .font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary)
+                        .font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary)
                         .frame(width: rail - 10, alignment: .trailing).offset(y: y - 6)
                 }
             }
@@ -215,8 +216,13 @@ private struct CalendarCreationArea: View {
             .overlay(alignment: .topLeading) {
                 if let range {
                     let slot = selection(range)
-                    RoundedRectangle(cornerRadius: 4).fill(Color.accentColor.opacity(0.2))
-                        .frame(width: max(1, dayWidth - 4), height: CGFloat(slot.length) * hourHeight / 60)
+                    RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.22))
+                        .frame(width: max(1, dayWidth - 4), height: max(19, CGFloat(slot.length) * hourHeight / 60))
+                        .overlay(alignment: .topLeading) {
+                            Text(time(slot.start) + " – " + time(slot.start + slot.length))
+                                .font(.system(size: 11, weight: .semibold)).monospacedDigit().lineLimit(1)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                        }
                         .offset(x: CGFloat(slot.day) * dayWidth + 2, y: CGFloat(slot.start) * hourHeight / 60)
                         .allowsHitTesting(false)
                 }
@@ -233,6 +239,10 @@ private struct CalendarCreationArea: View {
                     guard page.days.indices.contains(slot.day) else { return }
                     page.beginCreate(on: page.days[slot.day], minute: slot.start, duration: slot.length)
                 })
+    }
+
+    private func time(_ minutes: Int) -> String {
+        String(format: "%02d:%02d", minutes / 60, minutes % 60)
     }
 
     private func selection(_ value: DragGesture.Value) -> (day: Int, start: Int, length: Int) {

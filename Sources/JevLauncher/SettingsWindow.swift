@@ -1,19 +1,19 @@
 import AppKit
 import SwiftUI
 
-/// System Settings-style window: toolbar tabs, title follows the tab, and the
-/// window height animates to each pane's measured content height. A pane taller
-/// than `maxHeight` (or the screen) scrolls inside its Form.
+/// Keep the window still when changing sections. Each grouped form manages its own scrolling.
 @MainActor
-final class SettingsWindow: NSWindowController, NSToolbarDelegate {
+final class SettingsWindow: NSWindowController {
+    static let minimumContentSize = NSSize(width: 790, height: 480)
+
     enum Tab: String, CaseIterable {
-        case general, keys, search, library, windows, voice, ai, automations, mail
+        case general, keys, search, library, windows, voice, ai, automations, mail, calendar
         var title: String {
             switch self {
             case .general: return "General"; case .search: return "Search"
             case .library: return "Library"; case .windows: return "Windows"
             case .keys: return "Keys"; case .voice: return "Voice"; case .ai: return "AI"; case .mail: return "Mail"
-            case .automations: return "Automations"
+            case .automations: return "Automations"; case .calendar: return "Calendar"
             }
         }
         var symbol: String {
@@ -21,16 +21,13 @@ final class SettingsWindow: NSWindowController, NSToolbarDelegate {
             case .general: return "gearshape"; case .search: return "magnifyingglass"
             case .library: return "books.vertical"; case .windows: return "macwindow"
             case .keys: return "keyboard"; case .voice: return "waveform"; case .ai: return "sparkles"; case .mail: return "envelope"
-            case .automations: return "bolt.badge.clock"
+            case .automations: return "bolt.badge.clock"; case .calendar: return "calendar"
             }
         }
-        var identifier: NSToolbarItem.Identifier { NSToolbarItem.Identifier(rawValue) }
-        static var shown: [Tab] { allCases }
     }
-    static let width: CGFloat = 600
-    static let minHeight: CGFloat = 200
-    static let maxHeight: CGFloat = 720
 
+    private let navigation = SettingsNavigation()
+    private let openCalendar: () -> Void
     private let preferences: Preferences
     private let model: LauncherModel
     private let catalogue: AppCatalogue
@@ -41,94 +38,52 @@ final class SettingsWindow: NSWindowController, NSToolbarDelegate {
     private let hyper: HyperKeyController
     private let changed: () -> Void
     private let openMail: () -> Void
-    private let hosting = NSHostingView(rootView: AnyView(EmptyView()))
-    private var current: Tab = .general
 
     init(preferences: Preferences, model: LauncherModel, catalogue: AppCatalogue, status: LauncherStatus, updates: UpdateChecker,
-         dictation: DictationController, automations: AutomationCenter, hyper: HyperKeyController, changed: @escaping () -> Void, openMail: @escaping () -> Void) {
+         dictation: DictationController, automations: AutomationCenter, hyper: HyperKeyController, changed: @escaping () -> Void, openMail: @escaping () -> Void, openCalendar: @escaping () -> Void = {}) {
+        self.openCalendar = openCalendar
         self.preferences = preferences; self.model = model; self.catalogue = catalogue; self.status = status; self.updates = updates
         self.dictation = dictation; self.automations = automations; self.hyper = hyper; self.changed = changed; self.openMail = openMail
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 400),
-                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let frame = NSRect(x: 0, y: 0, width: 870, height: min(700, (NSScreen.main?.visibleFrame.height ?? 790) - 75))
+        let window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.title = AppIdentity.name + " Settings"
         window.isReleasedWhenClosed = false
-        window.toolbarStyle = .preference
-        window.titlebarSeparatorStyle = .automatic
+        window.tabbingMode = .disallowed
         super.init(window: window)
-        let toolbar = NSToolbar(identifier: "JevSettings")
-        toolbar.delegate = self
-        toolbar.displayMode = .iconAndLabel
-        toolbar.allowsUserCustomization = false
-        window.toolbar = toolbar
-        hosting.translatesAutoresizingMaskIntoConstraints = false
+        let hosting = NSHostingView(rootView: SettingsLayout(navigation: navigation) { [weak self] tab, parts in
+            guard let self else { return AnyView(EmptyView()) }
+            return AnyView(self.pane(for: tab, parts: parts))
+        })
+        hosting.sizingOptions = []
         window.contentView = hosting
-        toolbar.selectedItemIdentifier = current.identifier
-        select(current, animate: false)
+        // Installing a hosting view resets the previous content size limits.
+        window.contentMinSize = Self.minimumContentSize
         window.center()
+        if UISnapshots.directory == nil { window.setFrameAutosaveName("Jevcast.Settings") }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func select(_ tab: Tab) {
-        window?.toolbar?.selectedItemIdentifier = tab.identifier
-        select(tab, animate: false)
-    }
-    private func select(_ tab: Tab, animate: Bool) {
-        current = tab
-        window?.title = tab.title
-        hosting.rootView = AnyView(pane(for: tab).frame(width: Self.width))
-        fit(animate: animate)
-    }
-    /// Sizes the window to the pane's content, keeping the top edge in place.
-    private func fit(animate: Bool) {
-        guard let window else { return }
-        let height = min(max(contentHeight(for: current), Self.minHeight), maxHeight(for: window))
-        var frame = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: Self.width, height: height))
-        frame.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - frame.height)
-        guard abs(frame.height - window.frame.height) >= 1 else { return }
-        window.setFrame(frame, display: true, animate: animate && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
-    }
-    /// A grouped Form scrolls, so its fitting size is not its content height.
-    /// Measure the same pane unscrolled at its ideal height instead.
-    func contentHeight(for tab: Tab) -> CGFloat {
-        let probe = NSHostingView(rootView: pane(for: tab).scrollDisabled(true).frame(width: Self.width).fixedSize(horizontal: false, vertical: true))
-        return ceil(probe.fittingSize.height)
-    }
-    private func maxHeight(for window: NSWindow) -> CGFloat {
-        let screen = (window.screen ?? NSScreen.main)?.visibleFrame.height ?? Self.maxHeight
-        let chrome = window.frame.height - window.contentLayoutRect.height
-        return min(Self.maxHeight, screen - chrome - 40)
-    }
-    @ViewBuilder private func pane(for tab: Tab) -> some View {
+    func select(_ tab: Tab) { navigation.select(tab) }
+
+    @ViewBuilder private func pane(for tab: Tab, parts: SettingsParts) -> some View {
         switch tab {
-        case .general: GeneralSettings(preferences: preferences, status: status, updates: updates, speech: model.speech, windows: model.windows, keys: model.keys, history: model.clipboard, changed: changed, resized: resized)
+        case .general: GeneralSettings(preferences: preferences, status: status, updates: updates, speech: model.speech, windows: model.windows, keys: model.keys, history: model.clipboard, changed: changed, part: parts.general)
         case .search: SearchSettings(preferences: preferences, catalogue: catalogue)
         case .keys: Form { KeysSettings(preferences: preferences, controller: hyper, dictation: dictation, resized: resized) }.formStyle(.grouped)
         case .windows: WindowSettings(preferences: preferences, model: model, changed: changed, resized: resized)
-        case .library: CommandSettings(preferences: preferences, catalogue: catalogue, resized: resized)
+        case .library: CommandSettings(preferences: preferences, catalogue: catalogue, part: parts.library)
         case .voice: VoicePane(preferences: preferences, speech: model.speech, dictation: dictation,
-                               openAIWritingSettings: { [weak self] in self?.select(.ai) }, resized: resized)
-        case .ai: AISettings(preferences: preferences, model: model, resized: resized)
-        case .automations: AutomationSettingsPane(preferences: preferences, center: automations, resized: resized)
+                               openAIWritingSettings: { [weak self] in
+                                   UserDefaults.standard.set(AISettings.Part.writing.rawValue, forKey: "settingsAIPart")
+                                   self?.select(.ai)
+                               }, resized: resized)
+        case .ai: AISettings(preferences: preferences, model: model, part: parts.ai)
+        case .automations: AutomationSettingsPane(preferences: preferences, center: automations, part: parts.automations)
         case .mail: MailSettings(preferences: preferences, openMail: openMail)
+        case .calendar: CalendarSettings(openCalendar: openCalendar)
         }
     }
 
-    /// A pane that switches between parts asks for its new height here.
-    private var resized: () -> Void { { [weak self] in DispatchQueue.main.async { self?.fit(animate: true) } } }
-
-    @objc private func selectTab(_ sender: NSToolbarItem) {
-        guard let tab = Tab(rawValue: sender.itemIdentifier.rawValue), tab != current else { return }
-        select(tab, animate: true)
-    }
-    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        guard let tab = Tab(rawValue: identifier.rawValue) else { return nil }
-        let item = NSToolbarItem(itemIdentifier: identifier)
-        item.label = tab.title
-        item.image = NSImage(systemSymbolName: tab.symbol, accessibilityDescription: tab.title)
-        item.target = self
-        item.action = #selector(selectTab(_:))
-        return item
-    }
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { Tab.shown.map(\.identifier) }
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { Tab.shown.map(\.identifier) }
-    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { Tab.shown.map(\.identifier) }
+    // Older panes signal content changes. The form now scrolls inside a stable window.
+    private var resized: () -> Void { {} }
 }

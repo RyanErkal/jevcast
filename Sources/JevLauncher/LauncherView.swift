@@ -59,17 +59,38 @@ struct LauncherView: View {
             if let page = model.page { ViewChip(view: page.id) { model.closeView() } } else { searchGlyph }
             // A view with its own input, such as the terminal, has no filter.
             if let page = model.page, !page.hasFilter { page.header() ?? AnyView(Spacer()) } else { LauncherSearchField(model: model) }
-            // Voice setup lives in Settings › Voice; the button appears only once voice can work.
-            if speech.permissionsGranted && model.page == nil { MicButton(speech: speech) { model.toggleListening() } }
+            if model.page == nil {
+                HStack(spacing: 4) {
+                    if model.query.isEmpty && !speech.isListening && !speech.isStarting {
+                        WorkspaceTabs(current: nil) { model.openView?($0.rawValue) }
+                            .padding(.trailing, 4)
+                        quickButton("Settings", "gearshape") { model.openSettingsTab?("general") }
+                    } else if !model.query.isEmpty {
+                        quickButton("Clear search", "xmark.circle.fill") {
+                            model.updateQuery("", typed: true)
+                            model.focusSearch?()
+                        }
+                    }
+                    if speech.permissionsGranted { MicButton(speech: speech) { model.toggleListening() } }
+                }
+            }
         }
         .padding(.horizontal, LauncherMetrics.gutter)
         .frame(height: LauncherMetrics.searchBarHeight)
     }
 
+    private func quickButton(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 15, weight: .medium))
+                .frame(width: 30, height: 30)
+        }
+        .buttonStyle(WorkspaceButtonStyle()).help(title).accessibilityLabel(title)
+    }
+
     private var searchGlyph: some View {
         Image(systemName: speech.isListening ? "waveform" : "magnifyingglass")
             .font(.system(size: LauncherMetrics.searchGlyphSize, weight: .regular))
-            .foregroundStyle(speech.isListening ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.tertiary))
+            .foregroundStyle(speech.isListening ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
             .frame(width: LauncherMetrics.iconSize)
             .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
             .accessibilityHidden(true)
@@ -113,10 +134,16 @@ struct LauncherView: View {
             }
             Spacer(minLength: 10)
             if let primary = model.primaryActionTitle {
-                KeyHint(primary, "↩")
+                Text(primary).lineLimit(1).fontWeight(.medium)
+                ShortcutCap("↩")
                 Rectangle().fill(.quaternary).frame(width: 1, height: 12).accessibilityHidden(true)
-                Button(action: actions) { KeyHint("Actions", "⌘K") }
-                    .buttonStyle(.plain)
+                Button(action: actions) {
+                    HStack(spacing: 7) {
+                        Text("Actions").fontWeight(.medium)
+                        ShortcutCap("⌘K")
+                    }.padding(.horizontal, 5).frame(height: 27)
+                }
+                .buttonStyle(WorkspaceButtonStyle())
             }
         }
         .font(.system(size: 12))
@@ -166,7 +193,7 @@ private struct MicButton: View {
         Button(action: toggle) {
             Image(systemName: speech.isListening ? "mic.fill" : "mic")
                 .font(.system(size: 14, weight: .regular))
-                .foregroundStyle(speech.isListening ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.tertiary))
+                .foregroundStyle(speech.isListening ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
                 .frame(width: 28, height: 28)
                 .background(Circle().fill(hovering ? Color.primary.opacity(0.08) : .clear))
         }

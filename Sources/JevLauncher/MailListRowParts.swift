@@ -98,7 +98,7 @@ enum MailListWash {
 
     /// The rounded wash behind a selected row, inset from the column's edges like the sidebar's.
     static func background(_ highlight: MailRowHighlight) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
         return shape.fill(color(highlight))
             .overlay { if highlight == .member { shape.strokeBorder(Color.accentColor, lineWidth: 1) } }
             .padding(.horizontal, 10)

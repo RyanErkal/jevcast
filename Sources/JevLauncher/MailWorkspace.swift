@@ -22,6 +22,7 @@ enum MailPanelLayout {
 /// keeps one place in the layout, so a column that comes or goes never loads the message again;
 /// columns slide in and out with `MailStyle.motion`.
 struct MailWorkspace: View {
+    @Environment(\.colorScheme) private var scheme
     @ObservedObject var page: MailPage
     @ObservedObject var mail: MailModel
     @AppStorage(MailReading.splitKey) private var splitRaw = MailReading.Split.balanced.rawValue
@@ -36,7 +37,7 @@ struct MailWorkspace: View {
                     MailToolsView(tool: tool, page: page, center: features)
                 } else {
                     if !reading && page.showsSidebar {
-                        sidebar.frame(width: CGFloat(columns.sidebar))
+                        sidebar.frame(width: CGFloat(columns.sidebar)).background(scheme == .dark ? Color.black.opacity(0.21) : Color.primary.opacity(0.035))
                             .transition(.move(edge: .leading).combined(with: .opacity))
                         MailColumnDivider(width: CGFloat(columns.sidebar), title: "mailboxes") {
                             page.dragSidebar(to: CGFloat(MailColumnLayout.clampSidebar(Double($0), total: Double(total))))
@@ -44,6 +45,7 @@ struct MailWorkspace: View {
                     }
                     if !reading {
                         MailPanelList(page: page, mail: mail)
+                            .background(scheme == .dark ? Color.black.opacity(0.09) : Color.white.opacity(0.55))
                             .frame(width: outboxFills ? nil : CGFloat(columns.list))
                             .frame(maxWidth: outboxFills ? .infinity : nil)
                             .transition(.opacity)
@@ -53,7 +55,7 @@ struct MailWorkspace: View {
                             } end: { page.keepColumnWidths() } reset: { page.resetListWidth(for: split) }
                         }
                     }
-                    if !outboxFills { detail }
+                    if !outboxFills { detail.background(scheme == .dark ? Color.clear : Color.white) }
                 }
             }
             .animation(MailStyle.motion, value: page.expanded)
@@ -70,6 +72,13 @@ struct MailWorkspace: View {
     /// The mailboxes, with Mail Settings and how current the mail is at the bottom.
     private var sidebar: some View {
         VStack(spacing: 0) {
+            Button { mail.newDraftKeepingCurrent() } label: {
+                Label("New Message", systemImage: "square.and.pencil")
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(maxWidth: .infinity, minHeight: 23)
+            }
+            .buttonStyle(WorkspaceCreateStyle())
+            .padding(.horizontal, 12).padding(.top, 9).help("New message (⌘N)")
             MailSidebar(model: mail, center: page.accountCenter) { page.accountDetailsID = $0 }
             MailSidebarFooter(page: page, mail: mail, center: page.accountCenter)
         }
@@ -123,15 +132,15 @@ struct MailPanelList: View {
     private var settingsHere: Bool { page.features != nil && !page.showsSidebar }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 4) {
                 Button { withAnimation(MailStyle.motion) { page.showsSidebar.toggle() } } label: { Image(systemName: "sidebar.left") }
                     .help(page.showsSidebar ? "Hide mailboxes" : "Show mailboxes")
                 // While searching, the title says what was found; without the sidebar, it picks the mailbox.
                 if searching {
                     Text(MailSearchSummary.title(count: mail.conversationGroups.count, more: mail.hasMore, loading: mail.isLoading))
                         .font(.headline).lineLimit(1).help(searchSummary)
-                } else if page.showsSidebar { Text(mail.placeTitle).font(.headline).lineLimit(1) }
+                } else if page.showsSidebar { Text(mail.placeTitle).font(.system(size: 17, weight: .semibold)).lineLimit(1).truncationMode(.tail) }
                 else { MailPlacePicker(model: mail).font(.headline) }
                 MailEmptyButton(model: mail)
                 Spacer(minLength: 4)
@@ -151,7 +160,11 @@ struct MailPanelList: View {
                 // With the sidebar showing, its status line says that Mail is checking; without it, a note does.
                 Button { mail.checkMail(announce: !page.showsSidebar) } label: { Image(systemName: "arrow.clockwise") }.help("Check for new mail")
                 MailDraftPicker(model: mail).labelStyle(.iconOnly)
-                Button { mail.newDraftKeepingCurrent() } label: { Image(systemName: "square.and.pencil") }.help("New message (⌘N)")
+                if !page.showsSidebar {
+                    Button { mail.newDraftKeepingCurrent() } label: {
+                        Image(systemName: "square.and.pencil").foregroundStyle(Color.accentColor)
+                    }.help("New message (⌘N)").accessibilityLabel("New message")
+                }
             }
             .buttonStyle(MailIconButtonStyle())
             MailClosedNote(model: mail)
@@ -171,7 +184,7 @@ struct MailPanelList: View {
                 .frame(height: MailFilterChips.height)
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
+        .padding(.horizontal, 13).padding(.vertical, 12)
     }
 
     /// The whole sentence, in the title's tooltip: what was found, for what, and where.

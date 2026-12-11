@@ -246,19 +246,27 @@ struct MailReceivedAttachments: View {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(detail.attachments.enumerated()), id: \.offset) { index, attachment in
                     HStack(spacing: 8) {
-                        Image(systemName: "paperclip")
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(attachment.name).lineLimit(1)
-                            Text(Self.subtitle(attachment)).font(.caption).foregroundStyle(.secondary)
+                        Image(systemName: "doc.text.fill").font(.system(size: 17))
+                            .foregroundStyle(Color.accentColor).frame(width: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(attachment.name).font(.system(size: 12.5, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                            Text(Self.subtitle(attachment)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
-                        Spacer(minLength: 8)
-                        Button("Preview") { controller.perform(.preview, model: model, message: message, detail: detail, index: index) }
-                            .controlSize(.small)
-                        Button("Open") { controller.perform(.open, model: model, message: message, detail: detail, index: index) }
-                            .controlSize(.small)
-                        Button("Save") { controller.perform(.save, model: model, message: message, detail: detail, index: index) }
-                            .controlSize(.small)
+                        Spacer(minLength: 4)
+                        Button { controller.perform(.preview, model: model, message: message, detail: detail, index: index) } label: {
+                            Label("Preview", systemImage: "eye")
+                        }.help("Preview attachment")
+                        Button { controller.perform(.open, model: model, message: message, detail: detail, index: index) } label: {
+                            Label("Open", systemImage: "arrow.up.forward.app")
+                        }.help("Open attachment")
+                        Button { controller.perform(.save, model: model, message: message, detail: detail, index: index) } label: {
+                            Label("Save", systemImage: "arrow.down.to.line")
+                        }.help("Save attachment")
                     }
+                    .buttonStyle(MailIconButtonStyle()).labelStyle(.iconOnly)
+                    .padding(.horizontal, 10).padding(.vertical, 8)
+                    .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 9))
+                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.primary.opacity(0.08)))
                 }
                 if case .loading = controller.state { ProgressView().controlSize(.small) }
                 if case .failed(let text) = controller.state { Text(text).font(.caption).foregroundStyle(.red) }

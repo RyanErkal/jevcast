@@ -4,10 +4,11 @@ import SwiftUI
 struct CalendarPageView: View {
     @ObservedObject var page: CalendarPage
     let list: SourcePage
+    @State private var pickingDate = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// The event details beside the calendar: 260 points in the smallest panel, up to 320.
-    static func inspectorWidth(_ total: CGFloat) -> CGFloat { min(320, max(260, (total * 0.26).rounded())) }
+    /// The event details beside the calendar: 284 points in the smallest panel, up to 352.
+    static func inspectorWidth(_ total: CGFloat) -> CGFloat { min(352, max(284, (total * 0.285).rounded())) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -61,8 +62,8 @@ struct CalendarPageView: View {
                                 .transition(.move(edge: .trailing).combined(with: .opacity))
                         }
                     }
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: page.selectedEvent?.id)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: page.editing != nil)
+                    .animation(reduceMotion || UISnapshots.directory != nil ? nil : .easeOut(duration: 0.16), value: page.selectedEvent?.id)
+                    .animation(reduceMotion || UISnapshots.directory != nil ? nil : .easeOut(duration: 0.16), value: page.editing != nil)
                 }
             }
         }
@@ -117,10 +118,36 @@ struct CalendarPageView: View {
             if page.mode == .list && page.source == .mac {
                 Text("Upcoming").font(.system(size: 15, weight: .semibold))
             } else {
-                Text(page.title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                Button { pickingDate.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Text(page.title).font(.system(size: 20, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.77)
+                        Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.plain).help("Jump to date")
+                .popover(isPresented: $pickingDate, arrowEdge: .bottom) {
+                    DatePicker("Jump to date", selection: Binding(get: { page.anchor }, set: {
+                        page.showDayKeepingMode($0); pickingDate = false
+                    }), displayedComponents: .date)
+                    .datePickerStyle(.graphical).labelsHidden().padding(12).frame(width: 280)
+                }
                 stepper
             }
             Spacer(minLength: 8)
+            HStack(spacing: 1) {
+                ForEach(CalendarPage.Mode.allCases, id: \.self) { mode in
+                    Button { page.setMode(mode) } label: {
+                        Text(mode.rawValue).font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 10).frame(height: 26)
+                    }
+                    .buttonStyle(WorkspaceButtonStyle(selected: mode == page.mode))
+                    .accessibilityAddTraits(mode == page.mode ? .isSelected : [])
+                }
+            }
+            .padding(3).fixedSize()
+            .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+            .help("← and → switch views")
+            Spacer(minLength: 4)
             if page.loading || page.saving { ProgressView().controlSize(.mini).help(page.saving ? "Saving changes" : "Loading events") }
             if let notice = page.notice {
                 Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).help(notice).accessibilityLabel(notice)
@@ -128,33 +155,30 @@ struct CalendarPageView: View {
             Group {
                 if let accounts = page.accounts {
                     CalendarAccountControls(page: page, accounts: accounts, signIn: signIn)
-                } else { Label("Demo calendar", systemImage: "calendar") }
+                } else { Label("Calendars", systemImage: "calendar").labelStyle(.iconOnly) }
             }
-            // Small controls draw their text at 11 points; a larger font would cut it off.
-            .font(.system(size: 11)).controlSize(.small).foregroundStyle(.secondary)
+            .font(.system(size: 14)).foregroundStyle(.secondary)
             Button { page.refresh() } label: { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(.borderless).foregroundStyle(.secondary).help("Refresh events")
             if page.writer != nil, !(page.mode == .list && page.source == .mac) {
-                Button { page.beginCreate() } label: { Image(systemName: "plus") }
-                    .buttonStyle(.borderless).foregroundStyle(.secondary).help("New event (⌘N)").accessibilityLabel("New event")
+                Button { page.beginCreate() } label: {
+                    Label("New event", systemImage: "plus").font(.system(size: 12, weight: .semibold))
+                }.buttonStyle(WorkspaceCreateStyle()).help("New event (⌘N)")
+                    .accessibilityLabel("New event")
             }
-            Picker("Calendar view", selection: Binding(get: { page.mode }, set: { page.setMode($0) })) {
-                ForEach(CalendarPage.Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented).labelsHidden().fixedSize().controlSize(.small).help("← and → switch views")
         }
         .font(.system(size: 12))
-        .padding(.horizontal, 16).frame(height: 46)
+        .padding(.horizontal, 18).frame(height: 58)
     }
 
     /// ‹ Today › in one quiet group.
     private var stepper: some View {
         HStack(spacing: 0) {
-            Button { page.step(-1) } label: { Image(systemName: "chevron.left").frame(width: 24, height: 22).contentShape(Rectangle()) }
+            Button { page.step(-1) } label: { Image(systemName: "chevron.left").frame(width: 28, height: 27).contentShape(Rectangle()) }
                 .help("Previous (↑)").accessibilityLabel("Previous")
-            Button { page.today() } label: { Text("Today").padding(.horizontal, 4).frame(height: 22).contentShape(Rectangle()) }
+            Button { page.today() } label: { Text("Today").padding(.horizontal, 6).frame(height: 27).contentShape(Rectangle()) }
                 .help("Go to today")
-            Button { page.step(1) } label: { Image(systemName: "chevron.right").frame(width: 24, height: 22).contentShape(Rectangle()) }
+            Button { page.step(1) } label: { Image(systemName: "chevron.right").frame(width: 28, height: 27).contentShape(Rectangle()) }
                 .help("Next (↓)").accessibilityLabel("Next")
         }
         .buttonStyle(.plain).font(.system(size: 12, weight: .medium))
@@ -269,8 +293,8 @@ private struct CalendarAccountControls: View {
                 }
                 Button(connected.isEmpty ? "Connect Google Calendar…" : "Add Another Google Account…", action: signIn)
             } label: { Label(title(connected), systemImage: "calendar") }
-                .fixedSize().menuStyle(.borderlessButton).help("Choose calendars")
-            if connected.isEmpty { Button("Connect Google", action: signIn).controlSize(.small).fixedSize() }
+                .labelStyle(.iconOnly).fixedSize().menuStyle(.borderlessButton)
+                .help("Choose calendars · " + title(connected)).accessibilityLabel("Choose calendars: " + title(connected))
         }.alert("Google Calendar", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK") { error = nil }
         } message: { Text(error ?? "") }
@@ -302,6 +326,7 @@ struct CalendarEventButton: View {
     var width: CGFloat?
     let select: () -> Void
 
+    @State private var hovered = false
     private var narrow: Bool { (width ?? .infinity) < 96 }
     private var tiny: Bool { (width ?? .infinity) < 62 }
 
@@ -316,19 +341,20 @@ struct CalendarEventButton: View {
                     Image(systemName: "video.fill").font(.system(size: 8)).foregroundStyle(.secondary).padding(.top, 3)
                 }
             }
-            .padding(.leading, 3).padding(.trailing, narrow ? 2 : 5).padding(.vertical, 3)
+            .padding(.leading, 3).padding(.trailing, narrow ? 2 : 7).padding(.vertical, style == .block ? 4 : 2)
             .frame(maxWidth: .infinity, maxHeight: fillsHeight ? .infinity : nil, alignment: .topLeading)
-            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(event.color.opacity(selected ? 0.34 : event.allDay ? 0.24 : 0.16)))
-            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(event.color.opacity(selected ? 0.85 : 0), lineWidth: 1))
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(event.color.opacity(selected ? 0.37 : hovered ? 0.27 : event.allDay ? 0.22 : 0.15)))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(event.color.opacity(selected ? 0.9 : hovered ? 0.55 : 0.15), lineWidth: 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).help(event.title + " · " + when)
+        .onHover { hovered = $0 }
         .accessibilityLabel(event.title + ", " + when)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     @ViewBuilder private var content: some View {
-        let title = Text(event.title).font(.system(size: narrow ? 10.5 : 11.5, weight: .semibold)).allowsTightening(true)
+        let title = Text(event.title).font(.system(size: narrow ? 11 : 12.5, weight: .semibold)).allowsTightening(true)
         switch style {
         case .title: title.lineLimit(1)
         case .line:

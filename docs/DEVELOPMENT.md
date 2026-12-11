@@ -15,7 +15,7 @@ The package has three targets.
   - `LauncherModel.swift`: builds, ranks, and runs results.
   - `LauncherPanel.swift`, `LauncherView.swift`, `ResultList.swift`: the panel. It is a non-activating key panel, so typing works without activating the app.
   - `Clipboard*.swift`, `ClipStyle.swift`, `ClipThumbnails.swift`, `DemoClipboard.swift`: clipboard history. `ClipboardHistory` polls the change count on the main thread; `ClipboardWorker` (an actor) reads large data, hashes, encodes, makes thumbnails, and writes `ClipboardStore` files in `~/Library/Application Support/Jevcast/Clipboard` (folder 0700, files 0600: `index.json` plus one folder of blobs per entry). `ClipboardCapture` sorts a read into an entry and finds text in images with Vision. `ClipboardPage`, `ClipboardPageView`, `ClipboardPreview`, and `ClipboardActions` are the view, its preview, and the ⌘K menu. Pasteboard access goes through `PasteboardReading`, so tests use a fake.
-  - `LauncherPages.swift`, `SourcePage.swift`, `PageSources.swift`, `MailPage.swift`: pages for the Mail and Calendar windows and the Tasks, Clipboard, Clean Up, and Terminal panels. `PageWindow.swift` owns independent filters and focus. Both use `PageKeys`. The search field filters the view, Escape goes back one level (a view opened with a Hyper key closes the launcher at its top level, and the footer says Close), and ⌘O opens Calendar or Tasks in its own app or window. Mail has no window of its own and no ⌘O. The panel grows for a view, up to 1320×880 and within the screen.
+  - `LauncherPages.swift`, `SourcePage.swift`, `PageSources.swift`, `MailPage.swift`: pages for the Mail and Calendar windows and the Tasks, Clipboard, Clean Up, and Terminal panels. `PageWindow.swift` owns the native toolbar and independent search field in each window. Search takes focus on click or ⌘F. `WorkspaceToolbar.swift` hosts the workspace switcher, search and Actions controls. `WorkspacePalette.swift` presents the commands from `WorkspaceActions.swift` when the user presses ⌘K. Both use `PageKeys`. The search field filters the view, Escape goes back one level (a view opened with a Hyper key closes the launcher at its top level, and the footer says Close), and ⌘O opens Calendar or Tasks in its own app or window. Mail has no window of its own and no ⌘O. The panel grows for a view, up to 1320×880 and within the screen.
   - `FileSearch.swift`: Spotlight queries inside the configured folders.
   - `WindowManager.swift`: Accessibility window moves, snapping, and undo.
   - `LauncherModel+Commands.swift`: command, custom-command, and port rows.
@@ -30,7 +30,7 @@ The package has three targets.
   - `MenuScanner.swift`, `Notifier.swift`, `UserItems.swift`: front-app menus, local notifications and timers, and the user's commands, workflows, and snippets. A timer's notification carries its label and end time, so the timer list comes back from the pending notifications after a relaunch.
   - `JevService.swift`: Jev selection through TypeSafe or OpenRouter, chosen by the key. Validates every reply before use.
   - `UpdateService.swift`, `UpdateChecker.swift`: the daily GitHub release check.
-  - `Settings*.swift`, `WelcomeWindow.swift`, `StatusMenu.swift`, `AppMenus.swift`: windows and menus. Settings tabs: General (permissions, network, and Clipboard in `SettingsClipboard.swift`), Keys (`SettingsKeys.swift`, `SettingsKeyReference.swift`), Search, Library (`SettingsCommands.swift`, export and import in `LibraryFile.swift`), Windows, Voice (`SettingsVoicePane.swift`: Voice input, Dictation), AI (`SettingsAI.swift`: Jev, Writing, Usage), Automations (`SettingsAutomations.swift`), and Mail.
+  - `Settings*.swift`, `WelcomeWindow.swift`, `StatusMenu.swift`, `AppMenus.swift`: windows and menus. Settings opens in a resizable window with a searchable sidebar (⌘F). Sections: General (permissions, network, and Clipboard in `SettingsClipboard.swift`), Keys (`SettingsKeys.swift`, `SettingsKeyReference.swift`), Search, Library (`SettingsCommands.swift`, export and import in `LibraryFile.swift`), Windows, Voice (`SettingsVoicePane.swift`: Voice input, Dictation), AI (`SettingsAI.swift`: Jev, Writing, Usage), Automations (`SettingsAutomations.swift`), Mail and Calendar.
   - `AppIdentity.swift`: name, bundle ID, and project links.
   - `Thing.swift`, `Sources.swift`: rows with their own verbs, and sources that load them for a query such as "scheduled tasks". `SourceQuery.swift` in LauncherCore reads the keywords.
   - `ScheduledSource.swift`: launchd jobs, crontab, and timers. `ScheduledJobs.swift` in LauncherCore parses plists and cron lines and computes the next run.
@@ -123,8 +123,8 @@ style, empty state, loading rows). `MailUndo.swift` records the last archive, de
 `MailUndoableChange`; `undoLastChange` waits for the change, then reuses the bulk undo path. For a Jevcast
 account the move back goes through `NativeMailEngine.moveBack`, which finds the message by exact Message-ID,
 because the server gives a moved message a new UID and the old row is gone. `MailUndoCountdown` holds the
-note's time, which stops while the pointer is on the note. `MailActionsMenu` (⌘K) and
-`MailMoveMenu` (⇧⌘M) are AppKit menus opened from the keyboard.
+note's time, which stops while the pointer is on the note. `MailActionsMenu` supplies the commands for the ⌘K palette and the panel menu.
+`MailMoveMenu` (⇧⌘M) opens an AppKit menu.
 
 `MailModel.select(_:byUser:)` records whether you chose the message on screen; only your choice, or an
 action on it (`noteUserAction`), starts the read timer. `MailPage` is made again each time Mail opens, so
@@ -230,7 +230,9 @@ Run the executable inside the app bundle, for example `"dist/Jevcast.app/Content
 
 Snapshot runs keep clipboard history in memory with invented entries drawn in code (`DemoClipboard.swift`), so they never read or change the stored history. `view-clipboard-image` and `view-clipboard-code` show the view with an image and with code selected.
 
-Snapshots render the app's own views. They show layout only, not window material, shadows, or the toolbar. Snapshot windows stay transparent and never take focus, clicks, or typing.
+Add `--settings-only` to `--snapshot-ui <dir> --demo` to render each Settings pane and a compact light appearance. Section choices use the snapshot preferences, so the run does not change the user's selected sections.
+
+Snapshots render the app's own views. They show layout only, not live window material or shadows. Add `--workspaces-only` to `--snapshot-ui <dir> --demo` to render Mail and Calendar windows. The `-toolbar` images include the native toolbar, including at minimum width; `window-mail-actions-toolbar` shows the ⌘K palette. Snapshot windows stay transparent and never take focus, clicks, or typing.
 
 `scripts/window-fixture.sh` opens two disposable windows for window-action checks. Avoid Tile All and Cascade All during these checks, because they move every eligible window on the display.
 

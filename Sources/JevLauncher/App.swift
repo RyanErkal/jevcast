@@ -272,8 +272,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
             CalendarSnapshots.writeAll(to: directory)
             return
         }
+        let settingsOnly = demo && CommandLine.arguments.contains("--settings-only")
         let rig = LauncherSnapshotRig(catalogue: catalogue, demo: demo)
-        rig.open()
+        if settingsOnly { rig.seedClipboard() } else { rig.open() }
         let model = rig.model
         // Demo Settings and welcome captures use the rig's fresh preferences, not this Mac's.
         let shownPreferences = demo ? model.preferences : preferences
@@ -306,9 +307,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
         steps.append(("view-calendar-week", 1.0, launcher, {
             model.closeAllViews(); model.showView(.calendar); (model.page as? CalendarPage)?.setMode(.week)
         }))
+        if settingsOnly { steps.removeAll() }
         steps.append(("", 0, { nil }, { [weak self] in
             guard let self else { return }
-            rig.close()
+            if !settingsOnly { rig.close() }
             self.settings = SettingsWindow(preferences: shownPreferences, model: shownModel, catalogue: shownModel.catalogue, status: self.status, updates: self.updates,
                                            dictation: DictationController(preferences: shownPreferences, model: shownModel),
                                            automations: self.automations,
@@ -317,9 +319,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
             self.settings?.window?.ignoresMouseEvents = true
             self.settings?.window?.orderFrontRegardless()
         }))
-        // Panes with parts render each part. The stored choice is put back after the last capture.
-        let partKeys = ["settingsGeneralPart", "settingsAIPart", "settingsLibraryPart", "settingsAutomationsPart"]
-        let storedParts = partKeys.map { UserDefaults.standard.string(forKey: $0) }
+        // Render each section using the snapshot rig’s private preferences.
         for tab in SettingsWindow.Tab.allCases {
             let parts: (key: String, values: [String])? = switch tab {
             case .general: ("settingsGeneralPart", GeneralSettings.Part.allCases.map(\.rawValue))
@@ -335,10 +335,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
             for value in parts.values {
                 let slug = value.lowercased().replacingOccurrences(of: " & ", with: "-").replacingOccurrences(of: " ", with: "-")
                 steps.append(("settings-\(tab.rawValue)-\(slug)", 0.9, settingsView, { [weak self] in
-                    UserDefaults.standard.set(value, forKey: parts.key)
+                    SettingsParts.store.set(value, forKey: parts.key)
                     self?.settings?.select(tab)
                 }))
             }
+        }
+        if settingsOnly {
+            steps.append(("settings-general-compact-light", 0.9, settingsView, { [weak self] in
+                SettingsParts.store.set(GeneralSettings.Part.general.rawValue, forKey: "settingsGeneralPart")
+                self?.settings?.select(.general)
+                if let window = self?.settings?.window {
+                    window.appearance = NSAppearance(named: .aqua)
+                    window.setContentSize(SettingsWindow.minimumContentSize)
+                }
+            }))
+            run(0)
+            return
         }
         // Automations screens, demo only: they show invented runs and files, never this Mac's.
         if demo {
@@ -366,7 +378,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
         for page in WelcomePage.allCases {
             steps.append(("welcome-" + page.rawValue, 0.9, { [weak self] in self?.welcome?.window?.contentView }, { [weak self] in
                 guard let self else { return }
-                for (key, value) in zip(partKeys, storedParts) { UserDefaults.standard.set(value, forKey: key) }
                 self.settings?.window?.orderOut(nil)
                 self.automationSnapshotWindow?.orderOut(nil)
                 self.welcome?.close()
@@ -682,13 +693,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
     /// The launcher is transient. Mail and Calendar keep their own filters, focus and navigation.
     private func workspace(_ view: ViewID) -> PageWindow {
         if let existing = workspaces[view] { return existing }
-        let made = PageWindow { field in
+        let made = PageWindow(make: { field in
             if view == .mail {
                 let mail = self.mailModel
-                return MailPage(mail: mail, focusFilter: { [weak field] in
-                    guard let field, let window = field.window, window.isKeyWindow else { return }
-                    window.makeFirstResponder(field)
-                }, clearQuery: { [weak field, weak mail] in
+                return MailPage(mail: mail, clearQuery: { [weak field, weak mail] in
                     field?.stringValue = ""
                     mail?.search = ""
                 }, features: .shared, sidebarDefaults: .standard)
@@ -697,7 +705,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
                                   hasDetail: true, emptyText: "Nothing in the next seven days.",
                                   popOut: { CalendarSource.openApp("com.apple.iCal") })
             return CalendarPage(list: list, readsEvents: true, openMail: self.pageLinks.openInvitation)
-        } switchPage: { [weak self] in self?.showView(view == .mail ? .calendar : .mail) }
+        }, settings: { [weak self] in
+            self?.showSettings(tab: view == .mail ? .mail : .calendar)
+        }) { [weak self] in self?.showView(view == .mail ? .calendar : .mail) }
         made.onVisibilityChange = { visible in
             UserDefaults.standard.set(visible, forKey: "workspace.open." + view.rawValue)
         }
@@ -740,7 +750,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
             settings = SettingsWindow(preferences: preferences, model: model, catalogue: catalogue, status: status, updates: updates,
                                       dictation: dictation, automations: automations, hyper: hyper,
                                       changed: { [weak self] in self?.configureHotkeys() },
-                                      openMail: { [weak self] in self?.showMail() })
+                                      openMail: { [weak self] in self?.showMail() },
+                                      openCalendar: { [weak self] in self?.openCalendar() })
         }
         settings?.showWindow(nil)
         if let window = settings?.window { Frontmost.show(window) }

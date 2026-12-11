@@ -77,6 +77,60 @@ final class LauncherPagesTests: XCTestCase {
                          characters: "", charactersIgnoringModifiers: "", isARepeat: repeating, keyCode: code)!
     }
 
+    @MainActor func testWorkspaceOpensWithoutSearchAndSearchDeleteNeverReachesMail() throws {
+        var search: NSTextField?
+        let page = SpyPage()
+        let workspace = PageWindow(make: { field in search = field; return page }, settings: {}, switchPage: {})
+        let window = workspace.prepareForDisplay()
+        let field = try XCTUnwrap(search)
+        XCTAssertFalse(window.isVisible)
+        XCTAssertTrue(window.firstResponder === window.contentView)
+        XCTAssertNil(field.currentEditor())
+        let find = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "f", charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3))
+        XCTAssertTrue(workspace.handle(find))
+        XCTAssertNotNil(field.currentEditor())
+        func press(_ code: UInt16) throws -> Bool {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code))
+            return workspace.handle(event)
+        }
+        XCTAssertFalse(try press(51))
+        XCTAssertTrue(page.keys.isEmpty)
+        XCTAssertTrue(try press(53))
+        XCTAssertNil(field.currentEditor())
+        XCTAssertTrue(try press(51))
+        XCTAssertEqual(page.keys, [.delete])
+    }
+
+    @MainActor func testActionSearchKeepsDeleteAndReturnOutOfMail() throws {
+        let page = SpyPage()
+        var switches = 0
+        let workspace = PageWindow(make: { _ in page }, settings: {}, switchPage: { switches += 1 })
+        let window = workspace.prepareForDisplay()
+        func press(_ code: UInt16, command: String = "") throws -> Bool {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: command.isEmpty ? [] : .command,
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: command,
+                charactersIgnoringModifiers: command, isARepeat: false, keyCode: code))
+            return workspace.handle(event)
+        }
+        XCTAssertTrue(try press(40, command: "k"))
+        XCTAssertTrue(workspace.palette.visible)
+        XCTAssertFalse(try press(51))
+        XCTAssertTrue(try press(125))
+        workspace.palette.query = "missing"
+        XCTAssertTrue(try press(36))
+        XCTAssertTrue(workspace.palette.visible)
+        workspace.palette.query = "cal sho"
+        XCTAssertTrue(try press(36))
+        XCTAssertEqual(switches, 1)
+        XCTAssertFalse(workspace.palette.visible)
+        XCTAssertTrue(try press(40, command: "k"))
+        XCTAssertTrue(try press(53))
+        XCTAssertFalse(workspace.palette.visible)
+        XCTAssertTrue(page.keys.isEmpty)
+    }
+
     @MainActor func testHeldReturnDoesNotOpenARowAgain() {
         let page = SpyPage()
         let (model, done) = makeModel(page); defer { done() }

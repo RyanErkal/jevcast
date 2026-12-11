@@ -51,7 +51,7 @@ enum LauncherPages {
     static func make(_ id: ViewID, model: LauncherModel, links: Links, snapshot: Bool) -> LauncherPage? {
         switch id {
         case .mail:
-            return MailPage(mail: snapshot ? nil : links.mail?(), focusFilter: { [weak model] in model?.focusInput() },
+            return MailPage(mail: snapshot ? nil : links.mail?(),
                             clearQuery: { [weak model] in model?.filterView("") }, features: snapshot ? nil : .shared,
                             sidebarDefaults: snapshot ? nil : .standard)
         case .calendar:

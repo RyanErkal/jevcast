@@ -8,7 +8,6 @@ struct CommandSettings: View {
     enum Part: String, CaseIterable { case commands = "Commands", workflows = "Workflows", snippets = "Snippets" }
     @ObservedObject var preferences: Preferences
     @ObservedObject var catalogue: AppCatalogue
-    let resized: () -> Void
     private enum Sheet: Identifiable {
         case command(CustomCommand), workflow(Workflow), snippet(Snippet)
         var id: String {
@@ -22,11 +21,10 @@ struct CommandSettings: View {
     @State private var sheet: Sheet?
     @State private var transferMessage = ""
     @State private var pendingImport: PendingImport?
-    @AppStorage("settingsLibraryPart") private var part: Part = .commands
+    let part: Part
 
     var body: some View {
         Form {
-            Section { PaneSections(selection: $part) }
             switch part {
             case .commands: commands
             case .workflows: workflows
@@ -44,7 +42,7 @@ struct CommandSettings: View {
             }
         }
         .formStyle(.grouped)
-        .onChange(of: part) { _, _ in resized() }
+        .id(part)
         .sheet(item: $pendingImport) { pending in
             ImportReviewSheet(pending: pending) {
                 let added = pending.file.merge(into: preferences)

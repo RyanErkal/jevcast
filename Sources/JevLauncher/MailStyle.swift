@@ -10,8 +10,6 @@ enum MailStyle {
     static let meta: CGFloat = 11.5
     static let body: CGFloat = 14.5
     static let title: CGFloat = 17
-    /// The subject in the reader's header, below the sender.
-    static let subjectTitle: CGFloat = 15
     /// Text lines longer than this are hard to read, so a plain message stops here.
     static let readingWidth: CGFloat = 760
     /// The space around a designed message's light card in the reader.

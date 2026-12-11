@@ -16,6 +16,7 @@ struct MailMessageList: View {
     var onDoubleClick: ((Int64) -> Void)?
     /// The table under the list, once found: only a click or key in it changes the selection.
     @State private var table = MailListTable()
+    @AppStorage("mailCompactRows") private var compact = false
 
     var body: some View {
         let groups = model.conversationGroups
@@ -34,13 +35,14 @@ struct MailMessageList: View {
                     }
                     MailConversationSummaryRow(conversation: conversation, isVIP: meta.vip.contains(rowID),
                         accountTitle: meta.accountTitles[conversation.accountID], highlight: highlight,
-                        selection: wash, hoverActions: meta.hoverActions(conversation.latest.summary),
+                        selection: wash, compact: compact, hoverActions: meta.hoverActions(conversation.latest.summary),
                         act: { action in model.runRowAction(action, on: [rowID], page: page) }, day: meta.key.day)
                         .equatable()
                         // A plain click also shows a row that is already selected, such as while
                         // connection details or a draft cover the reader. ⇧ and ⌘ clicks only select.
                         // One wash per selected row, drawn here; the table's own is off.
                         .listRowBackground(MailListWash.background(wash))
+                        .listRowSeparator(.hidden)
                         .tag(rowID).id(rowID)
                         // Not .onDrag: on a List row it takes the mouse click, so a click selects nothing.
                         .itemProvider { NSItemProvider(object: NSString(string: String(rowID))) }
@@ -127,7 +129,6 @@ struct MailMessageList: View {
                           ids.allSatisfy({ model.conversation(row: $0) != nil }) else { return }
                     model.selectConversationRows(ids)
                     if ids.count == 1, let id = ids.first { pick?(id) }
-                    else if ids.count > 1 { page?.focusFilter?() }
                 }
             }
         })

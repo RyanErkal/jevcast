@@ -272,6 +272,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
             CalendarSnapshots.writeAll(to: directory)
             return
         }
+        if demo {
+            DictationSnapshots.write(to: directory)
+            if CommandLine.arguments.contains("--dictation-only") { NSApp.terminate(nil); return }
+        }
         let rig = LauncherSnapshotRig(catalogue: catalogue, demo: demo)
         rig.open()
         let model = rig.model

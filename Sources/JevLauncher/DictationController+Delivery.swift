@@ -103,7 +103,7 @@ extension DictationController {
 
     func presentDeliveryNotices() {
         defer { notices.removeAll() }
-        guard let first = notices.first else { overlay.hide(); return }
+        guard let first = notices.first else { overlay.show(.completed); return }
         let text = notices.compactMap(\.text).joined(separator: "\n")
         let message = notices.count == 1 ? first.message : "\(notices.count) dictations need attention. " + first.message
         if !text.isEmpty { overlay.offerCopy(text, message: message) }

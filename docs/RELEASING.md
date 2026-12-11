@@ -80,7 +80,7 @@ Unit tests cannot prove these. Do them on a Mac with a real keyboard, and record
 **Clipboard, dictation, and the Hyper key:**
 
 - [ ] Copy text, an image, and a file. `clip` lists them, the Clipboard view previews each one, and Return copies. A copy from a password manager is not recorded.
-- [ ] On macOS 26, hold Right Command in TextEdit, speak, and let go. The text goes in, and the clipboard is as it was before.
+- [ ] On macOS 26, hold Right Command in TextEdit and speak. The blue wave responds without showing text. Release the key. The text goes in, the pill closes around a star, and the clipboard is as it was before. Start another hold during the close and check that the new wave stays visible.
 - [ ] With the Hyper key on, Caps Lock and M opens the Mail view, and Caps Lock alone types no capitals. After you turn Hyper off or quit, Caps Lock works as before. After a forced quit, the next launch puts Caps Lock back.
 - [ ] Settings › Keys lists every shortcut, and `keys` in the launcher opens it.
 

@@ -72,7 +72,40 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertEqual(pasted, ["Hello world"])
         XCTAssertEqual(controller.store.all().map(\.text), ["Hello world"])
         XCTAssertFalse(controller.finishing)
-        XCTAssertTrue(overlay.hideCount >= 1)
+        XCTAssertEqual(overlay.shown.suffix(2), [.transcribing, .completed])
+    }
+
+    @MainActor func testCaptureFeedsOnlyItsOwnPillAndCancelNeverSignalsSuccess() async throws {
+        let (controller, _, capture, overlay, cleanup) = makeHarness(engine: StreamReadingEngine(), startDelay: 0)
+        defer { cleanup() }
+        controller.handle(.start)
+        try await waitForMicrophone(controller)
+        let first = try XCTUnwrap(capture.meter)
+        XCTAssertTrue(overlay.meter === first)
+
+        controller.handle(.cancel)
+        XCTAssertEqual(overlay.hideCount, 1)
+        controller.handle(.start)
+        try await waitForMicrophone(controller)
+        let second = try XCTUnwrap(capture.meter)
+        XCTAssertFalse(second === first)
+        XCTAssertTrue(overlay.meter === second)
+        controller.handle(.cancel)
+        XCTAssertFalse(overlay.shown.contains(.completed))
+    }
+
+    @MainActor func testClipboardFallbackDoesNotSignalInsertion() async throws {
+        let (controller, _, _, overlay, cleanup) = makeHarness(
+            engine: FakeDictationEngine(result: .success("hello")), startDelay: 0,
+            insertText: { _ in .onClipboard }
+        )
+        defer { cleanup() }
+        controller.handle(.start)
+        try await waitForMicrophone(controller)
+        controller.handle(.finish(duration: 1))
+        await controller.lastDelivery?.value
+        XCTAssertEqual(overlay.shown.last, .message("Copied. Allow Accessibility to paste."))
+        XCTAssertFalse(overlay.shown.contains(.completed))
     }
 
     @MainActor func testStalledTranscriptionTimesOutAndUnlocksDictation() async throws {
@@ -389,9 +422,11 @@ private actor OutOfOrderEngine: DictationEngine {
 private final class FakeAudioCapture: AudioCapturing {
     var startCount = 0
     var stopCount = 0
+    private(set) var meter: DictationMeter?
     private var continuation: AsyncThrowingStream<AVAudioPCMBuffer, Error>.Continuation?
 
-    func start() async throws -> (audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat) {
+    func start(meter: DictationMeter) async throws -> (audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat) {
+        self.meter = meter
         startCount += 1
         let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
         let (stream, continuation) = AsyncThrowingStream.makeStream(of: AVAudioPCMBuffer.self)
@@ -415,7 +450,11 @@ private final class FakeAudioCapture: AudioCapturing {
 private final class FakeDictationOverlay: DictationOverlaying {
     var shown: [DictationOverlay.Phase] = []
     var hideCount = 0
-    func show(_ phase: DictationOverlay.Phase) { shown.append(phase) }
+    private(set) var meter: DictationMeter?
+    func show(_ phase: DictationOverlay.Phase, meter: DictationMeter?) {
+        self.meter = meter
+        shown.append(phase)
+    }
     func hide() { hideCount += 1 }
 }
 

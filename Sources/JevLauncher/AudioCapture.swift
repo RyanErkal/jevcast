@@ -4,7 +4,7 @@ import Foundation
 
 /// Microphone capture surface used by `DictationController`, so tests can inject a fake.
 protocol AudioCapturing: AnyObject {
-    func start() async throws -> (audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat)
+    @MainActor func start(meter: DictationMeter) async throws -> (audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat)
     func stop()
 }
 
@@ -15,10 +15,10 @@ final class AudioCapture: AudioCapturing, @unchecked Sendable {
         case routeChanged
         var errorDescription: String? { "The microphone changed. Try again." }
     }
-    /// Caps buffered PCM audio in memory (~85 s at 48 kHz / 4096 frames) if the consumer stalls.
+    /// Bound memory if recognition stalls. The device may deliver larger buffers than requested.
     static let maxBufferedBuffers = 1024
 
-    private let queue = DispatchQueue(label: AppIdentity.bundleID + ".dictation.capture")
+    private let queue = DispatchQueue(label: AppIdentity.bundleID + ".dictation.capture", qos: .userInitiated)
     private let lock = NSLock()
     private var requestedToken: UInt64 = 0
 
@@ -30,13 +30,13 @@ final class AudioCapture: AudioCapturing, @unchecked Sendable {
 
     /// Starts the microphone on the capture queue. The stream ends when `stop()` runs,
     /// or throws if the audio input configuration changes mid-recording.
-    func start() async throws -> (audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat) {
+    @MainActor func start(meter: DictationMeter) async throws -> (audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat) {
         let token = nextToken()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { result in
                 queue.async { [weak self] in
                     guard let self else { result.resume(throwing: CancellationError()); return }
-                    self.startOnQueue(token: token, result: result)
+                    self.startOnQueue(token: token, meter: meter, result: result)
                 }
             }
         } onCancel: { [weak self] in
@@ -76,7 +76,7 @@ final class AudioCapture: AudioCapturing, @unchecked Sendable {
         lock.withLock { requestedToken == token }
     }
 
-    private func startOnQueue(token: UInt64,
+    private func startOnQueue(token: UInt64, meter: DictationMeter,
                               result: CheckedContinuation<(audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat), Error>) {
         guard isRequested(token) else { result.resume(throwing: CancellationError()); return }
         stopOnQueue(error: nil)
@@ -85,8 +85,9 @@ final class AudioCapture: AudioCapturing, @unchecked Sendable {
             of: AVAudioPCMBuffer.self,
             bufferingPolicy: .bufferingNewest(Self.maxBufferedBuffers)
         )
-        guard let format = JevPrepareInput(engine, 4096, { [weak self] buffer, _ in
+        guard let format = JevPrepareInput(engine, 1024, { [weak self] buffer, _ in
             guard let self, self.isRequested(token) else { return }
+            meter.record(buffer)
             if case .dropped = continuation.yield(buffer) {
                 continuation.finish(throwing: LauncherError("The microphone buffer filled. Try a shorter recording."))
             }

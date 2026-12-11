@@ -7,11 +7,11 @@ import Speech
 final class AppleSpeechEngine: DictationEngine {
     let name = "apple-speech"
     let settings: DictationOptions
-    private let preview: @MainActor (String?, Float?) -> Void
+    private let partial: @MainActor (String) -> Void
 
-    init(settings: DictationOptions = .init(), preview: @escaping @MainActor (String?, Float?) -> Void = { _, _ in }) {
+    init(settings: DictationOptions = .init(), partial: @escaping @MainActor (String) -> Void = { _ in }) {
         self.settings = settings
-        self.preview = preview
+        self.partial = partial
     }
 
     private func transcriber() async throws -> SpeechTranscriber {
@@ -62,7 +62,7 @@ final class AppleSpeechEngine: DictationEngine {
         let converter = try PCMConverter(from: format, to: target)
         try Task.checkCancellation()
         let (inputs, feed) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .bufferingOldest(512))
-        let collector = Task { [preview] () throws -> String in
+        let collector = Task { [partial] () throws -> String in
             var final = ""
             for try await result in transcriber.results {
                 try Task.checkCancellation()
@@ -72,9 +72,9 @@ final class AppleSpeechEngine: DictationEngine {
                         if !final.isEmpty { final.append(" ") }
                         final.append(text)
                     }
-                    await preview(final, nil)
+                    await partial(final)
                 } else if !text.isEmpty {
-                    await preview(final.isEmpty ? text : final + " " + text, nil)
+                    await partial(final.isEmpty ? text : final + " " + text)
                 }
             }
             return final
@@ -83,14 +83,8 @@ final class AppleSpeechEngine: DictationEngine {
             do {
                 try Task.checkCancellation()
                 try await analyzer.start(inputSequence: inputs)
-                var lastMeter: TimeInterval = 0
                 for try await buffer in audio {
                     try Task.checkCancellation()
-                    let now = ProcessInfo.processInfo.systemUptime
-                    if now - lastMeter >= 0.09 {
-                        lastMeter = now
-                        await preview(nil, Self.level(buffer))
-                    }
                     if let converted = try converter.convert(buffer),
                        case .dropped = feed.yield(AnalyzerInput(buffer: converted)) {
                         throw LauncherError("Speech recognition fell behind. Try a shorter recording.")
@@ -115,16 +109,6 @@ final class AppleSpeechEngine: DictationEngine {
             collector.cancel()
             Task { await analyzer.cancelAndFinishNow() }
         }
-    }
-
-    private static func level(_ buffer: AVAudioPCMBuffer) -> Float {
-        guard let channel = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
-        let stride = max(buffer.stride, 1)
-        var peak: Float = 0
-        for index in Swift.stride(from: 0, to: Int(buffer.frameLength), by: 8) {
-            peak = max(peak, abs(channel[index * stride]))
-        }
-        return min(1, sqrt(peak * 2.5))
     }
 }
 

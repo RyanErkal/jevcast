@@ -33,7 +33,6 @@ struct DictationSettings: View {
                     languages = Set(locales.map(\.identifier)).sorted { name($0) < name($1) }
                 }
             }
-            Toggle("Show live text", isOn: $dictation.options.showPreview)
             Toggle("Spoken punctuation and paragraphs", isOn: $dictation.options.spokenFormatting)
                 .disabled(dictation.options.locale.language.languageCode != .english)
             LabeledContent("Personal dictionary") {

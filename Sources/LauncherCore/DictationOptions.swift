@@ -11,7 +11,6 @@ public struct DictationOptions: Codable, Equatable, Sendable {
     public var mode: Mode = .hold
     public var language = ""
     public var dictionary = ""
-    public var showPreview = true
     public var spokenFormatting = false
     public init() {}
 

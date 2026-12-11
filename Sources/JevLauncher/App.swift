@@ -273,6 +273,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
             return
         }
         let settingsOnly = demo && CommandLine.arguments.contains("--settings-only")
+        if demo && !settingsOnly {
+            DictationSnapshots.write(to: directory)
+            if CommandLine.arguments.contains("--dictation-only") { NSApp.terminate(nil); return }
+        }
         let rig = LauncherSnapshotRig(catalogue: catalogue, demo: demo)
         if settingsOnly { rig.seedClipboard() } else { rig.open() }
         let model = rig.model

@@ -144,11 +144,8 @@ final class DictationController: ObservableObject {
 
     private func configuredEngine(for current: Recording? = nil) -> DictationEngine? {
         if #available(macOS 26, *), engine is AppleSpeechEngine {
-            return AppleSpeechEngine(settings: current?.options ?? options) { [weak self, weak current] text, level in
-                guard let self, let current else { return }
-                if let text { current.partial = text }
-                guard self.recording === current else { return }
-                self.overlay.preview(current.options.showPreview ? text : nil, level: level)
+            return AppleSpeechEngine(settings: current?.options ?? options) { [weak current] text in
+                current?.partial = text
             }
         }
         return engine
@@ -183,6 +180,7 @@ final class DictationController: ObservableObject {
     }
 
     private func begin() {
+        let pressed = ContinuousClock.now
         if recording != nil { cancel() }
         refusal = nil
         guard deliveries.count < 4 else { refuse("Four dictations are finishing. Try again shortly."); return }
@@ -193,14 +191,14 @@ final class DictationController: ObservableObject {
         guard engine != nil else { refuse("On-device dictation is unavailable."); return }
         let current = Recording(destination, options: options)
         recording = current
-        startCapture(current, delay: options.mode == .toggle ? 0 : startDelay)
+        startCapture(current, after: pressed + .seconds(options.mode == .toggle ? 0 : startDelay))
     }
 
     /// Shortcuts never request permission or start the microphone. Toggle mode has already
     /// verified a solitary tap by the time it reaches this point.
-    private func startCapture(_ current: Recording, delay: TimeInterval) {
+    private func startCapture(_ current: Recording, after deadline: ContinuousClock.Instant) {
         startTask = Task { @MainActor [weak self, current] in
-            if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+            if deadline > .now { try? await Task.sleep(until: deadline, clock: .continuous) }
             guard let self, self.recording === current, !Task.isCancelled else { return }
             switch self.micAuthorization() {
             case .authorized: break
@@ -216,18 +214,21 @@ final class DictationController: ObservableObject {
             defer { PerformanceTrace.end("DictationStart", timing) }
             if current.destination.isLocal { self.model.pauseListening() }
             if current.retries == 0 { current.destination.identifyField() }
-            self.overlay.show(.status(current.retries == 0 ? "Starting microphone…" : "Reconnecting microphone…"))
+            let meter = DictationMeter()
+            // start() queues the microphone before yielding the main actor to the panel.
             self.watchdog = Task { @MainActor [weak self] in
+                guard !Task.isCancelled, self?.recording === current else { return }
+                if current.retries == 0 { self?.overlay.show(.starting) }
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 guard !Task.isCancelled, let self, self.recording === current else { return }
                 self.failed(current, message: "The microphone did not start. Try again.")
             }
             do {
-                let (audio, format) = try await self.capture.start()
+                let (audio, format) = try await self.capture.start(meter: meter)
                 guard !Task.isCancelled, self.recording === current, let engine = self.configuredEngine(for: current) else { return }
                 self.watchdog?.cancel(); self.watchdog = nil
                 self.speakers?.engage()
-                self.overlay.show(.recording)
+                self.overlay.show(.recording, meter: meter)
                 self.startTask = nil
                 current.session = Task { @MainActor [weak self, weak current] in
                     do {
@@ -256,8 +257,8 @@ final class DictationController: ObservableObject {
             if !current.partial.isEmpty { current.prefix += current.partial + " "; current.partial = "" }
             current.session = nil
             speakers?.release()
-            overlay.show(.status("Reconnecting microphone…"))
-            startCapture(current, delay: 0.25)
+            overlay.show(.starting)
+            startCapture(current, after: .now + .milliseconds(250))
         } else {
             failed(current, message: error.localizedDescription)
         }

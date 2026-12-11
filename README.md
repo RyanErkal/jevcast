@@ -207,7 +207,9 @@ History is saved in `~/Library/Application Support/Jevcast/Clipboard`, readable 
 
 ### Dictation
 
-On macOS 26 or later, turn on **Dictation** in Settings › Voice. Choose a shortcut, hold or tap mode, language, live text and a personal dictionary. By default, hold Right Command, speak, and let go: the text goes into the app in front. Speech is changed to text on this Mac. Audio stays in memory and is never saved or sent. Transcripts are kept as text in `~/Library/Application Support/Jevcast/Dictation` for 30 days by default, and `dictation history` lists them. AI writing can also fix punctuation, but only after you turn on **Dictation transcripts** in Settings › AI › Writing.
+On macOS 26 or later, turn on **Dictation** in Settings › Voice. Choose a shortcut, hold or tap mode, language and a personal dictionary. By default, hold Right Command, speak, and let go. A small blue wave at the bottom of the screen follows your voice without showing your words. It closes around a star after Jevcast inserts the text. If insertion fails, look near the top of the screen for a message and a Copy button.
+
+Speech is changed to text on this Mac. Audio stays in memory and is never saved or sent. Transcripts are kept as text in `~/Library/Application Support/Jevcast/Dictation` for 30 days by default, and `dictation history` lists them. AI writing can also fix punctuation, but only after you turn on **Dictation transcripts** in Settings › AI › Writing.
 
 ### Hyper key
 

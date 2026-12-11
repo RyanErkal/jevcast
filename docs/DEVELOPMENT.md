@@ -227,6 +227,7 @@ Run the executable inside the app bundle, for example `"dist/Jevcast.app/Content
 | `--trace-interaction`                      | Prints open, close, focus, and resize events. No query text.                                                                                                                                                                                                                          |
 | `--snapshot-ui <dir>`                      | Renders the launcher states, each panel view, each Settings pane, and the welcome window to PNG files, then quits. It adds no menu-bar item, so only the running copy shows one. Automations use a temporary empty store; the real Automations folder, the runner, and the CLIs are never touched. Mail, Calendar, and Clean Up views render empty. |
 | `--snapshot-ui <dir> --demo`               | The same, with invented sample files, Apple apps only, and fresh settings. Use this for public images.                                                                                                                                                                                |
+| `--snapshot-ui <dir> --demo --dictation-only` | Renders the dictation pill at fixed times, including Reduce Motion, to `dictation.png` without opening the microphone. |
 
 Snapshot runs keep clipboard history in memory with invented entries drawn in code (`DemoClipboard.swift`), so they never read or change the stored history. `view-clipboard-image` and `view-clipboard-code` show the view with an image and with code selected.
 

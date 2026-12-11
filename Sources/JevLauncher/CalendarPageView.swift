@@ -168,7 +168,7 @@ struct CalendarPageView: View {
             }
         }
         .font(.system(size: 12))
-        .padding(.horizontal, 18).frame(height: 58)
+        .padding(.horizontal, 18).frame(height: WorkspaceLayout.controlsHeight)
     }
 
     /// ‹ Today › in one quiet group.

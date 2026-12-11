@@ -1,6 +1,10 @@
 import AppKit
 import SwiftUI
 
+enum WorkspaceLayout {
+    static let controlsHeight: CGFloat = 48
+}
+
 /// Fixed-size groups keep the hit areas stable when search starts or the window resizes.
 struct WorkspaceTabs: View {
     let current: ViewID?

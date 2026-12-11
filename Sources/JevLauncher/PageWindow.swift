@@ -1,10 +1,17 @@
 import AppKit
 import SwiftUI
 
-/// One long-lived window per workspace. Its filter and key focus are independent of the launcher.
+private final class WorkspacePanel: NSPanel {
+    override var canBecomeKey: Bool { UISnapshots.directory == nil }
+    override var canBecomeMain: Bool { false }
+}
+
+/// Reuse the view and its filter, but only put it on screen for the current launcher session.
 @MainActor
 final class PageWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSToolbarDelegate {
-    private let window: NSWindow
+    private let window: NSPanel
+    private let backdrop = LauncherBackdrop()
+    private var suspendedEdit = false
     private let field = WorkspaceField(string: "")
     private let search = WorkspaceSearchState()
     let palette = WorkspaceActions()
@@ -15,7 +22,6 @@ final class PageWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSToolb
     private var mail: MailModel? { (page as? MailPage)?.mail }
     var isKey: Bool { window.isKeyWindow }
     var hasUnsavedChanges: Bool { (page as? CalendarPage)?.hasUnsavedChanges == true }
-    var onVisibilityChange: ((Bool) -> Void)?
 
     init(make: (NSTextField) -> LauncherPage, settings: @escaping () -> Void, switchPage: @escaping () -> Void) {
         self.switchPage = switchPage
@@ -23,9 +29,14 @@ final class PageWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSToolb
         let page = make(field)
         self.page = page
         let size = LauncherPanel.viewSize
-        window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
-                          styleMask: [.titled, .resizable, .miniaturizable, .closable], backing: .buffered, defer: false)
+        window = WorkspacePanel(contentRect: NSRect(origin: .zero, size: size),
+                                styleMask: [.titled, .resizable, .nonactivatingPanel], backing: .buffered, defer: false)
         super.init()
+        window.level = .floating
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        window.hidesOnDeactivate = false
+        window.isExcludedFromWindowsMenu = true
+        window.animationBehavior = .utilityWindow
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.tabbingMode = .disallowed
@@ -49,12 +60,17 @@ final class PageWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSToolb
         let prompt = "Search " + page.id.title
         field.setAccessibilityLabel(prompt)
         window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
         let toolbar = NSToolbar(identifier: "Jevcast." + page.id.rawValue)
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         toolbar.centeredItemIdentifiers = [Self.find]
         window.toolbarStyle = .unified
         window.toolbar = toolbar
+        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            window.standardWindowButton(button)?.isHidden = true
+        }
         let host = WorkspaceHost(rootView: PageWindowContent(page: page, palette: palette))
         host.sizingOptions = []
         window.contentView = host
@@ -82,31 +98,55 @@ final class PageWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSToolb
         }
     }
 
-    /// Prepare the responder chain before ordering the window, including on session restore.
+    /// An unfinished event stays in the same editor instead of loading a recovery copy.
     func prepareForDisplay() -> NSWindow {
         if !opened {
             opened = true
-            page.opened()
-            page.filter(field.stringValue)
-            onVisibilityChange?(true)
+            if !suspendedEdit {
+                page.opened()
+                page.filter(field.stringValue)
+            }
+            suspendedEdit = false
             if !page.isTyping { window.makeFirstResponder(window.contentView) }
         }
         return window
     }
 
-    func present(activate: Bool = true) {
+    func present() {
         let window = prepareForDisplay()
-        if activate {
-            if window.isMiniaturized { window.deminiaturize(nil) }
-            Frontmost.show(window)
-        } else {
-            window.orderBack(nil)
-        }
+        backdrop.show(below: window.level) { [weak self] in self?.dismiss() }
+        window.makeKeyAndOrderFront(nil)
         mail?.windowIsKey = window.isKeyWindow
     }
 
+    func dismiss() {
+        guard opened, window.attachedSheet == nil else { return }
+        endPresentation()
+        window.orderOut(nil)
+    }
+
+    private func endPresentation() {
+        guard opened else { return }
+        opened = false
+        backdrop.close()
+        palette.close(restoreFocus: false)
+        mail?.windowIsKey = false
+        suspendedEdit = hasUnsavedChanges
+        if !suspendedEdit { page.closed(handingOff: false) }
+    }
+
     func windowDidBecomeKey(_ notification: Notification) { mail?.windowIsKey = true }
-    func windowDidResignKey(_ notification: Notification) { mail?.windowIsKey = false }
+    func windowDidResignKey(_ notification: Notification) {
+        mail?.windowIsKey = false
+        // Let AppKit finish choosing the next key window. Sheets, popovers and
+        // file pickers belong to this session; a separate compose window does not.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.opened, !self.window.isKeyWindow,
+                  NSApp.modalWindow == nil, let next = NSApp.keyWindow,
+                  next.parent == nil, !(next is NSPanel) else { return }
+            self.dismiss()
+        }
+    }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard hasUnsavedChanges else { return true }
         explainPendingEdit()
@@ -121,10 +161,7 @@ final class PageWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSToolb
         alert.beginSheetModal(for: window)
     }
     func windowWillClose(_ notification: Notification) {
-        opened = false
-        palette.close()
-        page.closed(handingOff: false)
-        onVisibilityChange?(false)
+        endPresentation()
     }
     func controlTextDidEndEditing(_ notification: Notification) { search.active = false }
     func controlTextDidChange(_ notification: Notification) {
@@ -162,7 +199,7 @@ final class PageWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSToolb
         if event.keyCode == 53 && event.isARepeat { return true }
         if event.keyCode == 53, !page.isTyping, !field.stringValue.isEmpty { clearSearch(); return true }
         if event.keyCode == 48 { return false }
-        return PageKeys.handle(event, page: page, query: "") { window.performClose(nil) }
+        return PageKeys.handle(event, page: page, query: "") { dismiss() }
     }
     private func leaveSearch() {
         search.active = false

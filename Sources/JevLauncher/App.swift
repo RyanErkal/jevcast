@@ -246,11 +246,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
         if !MailIOPolicy.isOffline { CalendarAlertCenter.shared.start() }
         // The runner opened the app for an alert: AutomationCenter shows it; nothing else opens.
         if alertLaunch { return }
-        if !diagnostic {
-            for id in [ViewID.mail, .calendar] where UserDefaults.standard.bool(forKey: "workspace.open." + id.rawValue) {
-                if workspaces[id]?.opened != true { workspace(id).present(activate: false) }
-            }
-        }
         if CommandLine.arguments.contains("--terminal") { showView(.terminal, fromHyper: true) }
         else if CommandLine.arguments.contains("--open") { show() }
         else if !preferences.welcomeShown || CommandLine.arguments.contains("--welcome") { showWelcome() }
@@ -500,6 +495,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
     @objc private func toggle() { if panel.isVisible { hide() } else { show() } }
     private func show() {
         guard !panel.isVisible else { return }
+        dismissWorkspaces()
         let trace = PerformanceTrace.start("PanelOpen")
         defer { PerformanceTrace.end("PanelOpen", trace) }
         let frontmost = NSWorkspace.shared.frontmostApplication
@@ -550,7 +546,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             guard let self, let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                   app.processIdentifier != getpid() else { return }
-            MainActor.assumeIsolated { if self.wasVisible { self.hide(restoreFocus: false) } }
+            MainActor.assumeIsolated {
+                self.dismissWorkspaces()
+                if self.wasVisible { self.hide(restoreFocus: false) }
+            }
         }
     }
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -562,9 +561,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
         if notification.object as? NSWindow === panel, wasVisible { model.focusInput(); traceInteraction("focused") }
     }
     func applicationDidResignActive(_ notification: Notification) {
+        dismissWorkspaces()
         hide(restoreFocus: false)
     }
     func applicationDidHide(_ notification: Notification) {
+        dismissWorkspaces()
         hide(restoreFocus: false)
     }
     /// Command-W on the launcher runs the normal dismissal instead of a bare window close.
@@ -712,11 +713,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
         }, settings: { [weak self] in
             self?.showSettings(tab: view == .mail ? .mail : .calendar)
         }) { [weak self] in self?.showView(view == .mail ? .calendar : .mail) }
-        made.onVisibilityChange = { visible in
-            UserDefaults.standard.set(visible, forKey: "workspace.open." + view.rawValue)
-        }
         workspaces[view] = made
         return made
+    }
+
+    private func dismissWorkspaces(except view: ViewID? = nil) {
+        for (id, workspace) in workspaces where id != view { workspace.dismiss() }
     }
 
     /// Other views share the launcher panel.
@@ -724,6 +726,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
     func showView(_ view: ViewID, fromHyper: Bool = false) {
         if view == .mail || view == .calendar {
             hide(restoreFocus: false)
+            dismissWorkspaces(except: view)
             workspace(view).present()
             return
         }
@@ -749,6 +752,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
         settings?.select(tab)
     }
     @objc func showSettings() {
+        dismissWorkspaces()
         hide(restoreFocus: false)
         if settings == nil {
             settings = SettingsWindow(preferences: preferences, model: model, catalogue: catalogue, status: status, updates: updates,

@@ -20,6 +20,7 @@ struct MailColumnDivider: View {
 
     var body: some View {
         Divider()
+            .padding(.top, WorkspaceLayout.controlsHeight)
             .overlay {
                 Color.clear
                     .frame(width: Self.hitWidth)

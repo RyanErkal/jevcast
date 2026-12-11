@@ -5,7 +5,7 @@ import AppKit
 @MainActor
 final class LauncherBackdrop {
     private var windows: [NSWindow] = []
-    func show(dismiss: @escaping () -> Void) {
+    func show(below level: NSWindow.Level? = nil, dismiss: @escaping () -> Void) {
         close()
         for screen in NSScreen.screens {
             let window = BackdropWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -13,7 +13,7 @@ final class LauncherBackdrop {
             window.backgroundColor = .black.withAlphaComponent(0.01)
             window.hasShadow = false
             window.ignoresMouseEvents = false
-            window.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+            window.level = NSWindow.Level(rawValue: level.map { $0.rawValue - 1 } ?? NSWindow.Level.statusBar.rawValue + 1)
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
             window.isReleasedWhenClosed = false
             window.isExcludedFromWindowsMenu = true

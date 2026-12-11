@@ -37,7 +37,9 @@ struct MailWorkspace: View {
                     MailToolsView(tool: tool, page: page, center: features)
                 } else {
                     if !reading && page.showsSidebar {
-                        sidebar.frame(width: CGFloat(columns.sidebar)).background(scheme == .dark ? Color.black.opacity(0.21) : Color.primary.opacity(0.035))
+                        sidebar.frame(width: CGFloat(columns.sidebar))
+                            .background((scheme == .dark ? Color.black.opacity(0.21) : Color.primary.opacity(0.035))
+                                .padding(.top, WorkspaceLayout.controlsHeight))
                             .transition(.move(edge: .leading).combined(with: .opacity))
                         MailColumnDivider(width: CGFloat(columns.sidebar), title: "mailboxes") {
                             page.dragSidebar(to: CGFloat(MailColumnLayout.clampSidebar(Double($0), total: Double(total))))
@@ -45,7 +47,8 @@ struct MailWorkspace: View {
                     }
                     if !reading {
                         MailPanelList(page: page, mail: mail)
-                            .background(scheme == .dark ? Color.black.opacity(0.09) : Color.white.opacity(0.55))
+                            .background((scheme == .dark ? Color.black.opacity(0.09) : Color.white.opacity(0.55))
+                                .padding(.top, WorkspaceLayout.controlsHeight))
                             .frame(width: outboxFills ? nil : CGFloat(columns.list))
                             .frame(maxWidth: outboxFills ? .infinity : nil)
                             .transition(.opacity)
@@ -55,7 +58,15 @@ struct MailWorkspace: View {
                             } end: { page.keepColumnWidths() } reset: { page.resetListWidth(for: split) }
                         }
                     }
-                    if !outboxFills { detail.background(scheme == .dark ? Color.clear : Color.white) }
+                    if !outboxFills {
+                        detail.background((scheme == .dark ? Color.clear : Color.white)
+                            .padding(.top, page.composing || page.accountDetailsID != nil ? 0 : WorkspaceLayout.controlsHeight))
+                    }
+                }
+            }
+            .overlay(alignment: .top) {
+                if page.tool == nil, !page.composing, page.accountDetailsID == nil {
+                    Divider().padding(.top, WorkspaceLayout.controlsHeight).allowsHitTesting(false)
                 }
             }
             .animation(MailStyle.motion, value: page.expanded)
@@ -78,7 +89,7 @@ struct MailWorkspace: View {
                     .frame(maxWidth: .infinity, minHeight: 23)
             }
             .buttonStyle(WorkspaceCreateStyle())
-            .padding(.horizontal, 12).padding(.top, 9).help("New message (⌘N)")
+            .padding(.horizontal, 12).frame(height: WorkspaceLayout.controlsHeight).help("New message (⌘N)")
             MailSidebar(model: mail, center: page.accountCenter) { page.accountDetailsID = $0 }
             MailSidebarFooter(page: page, mail: mail, center: page.accountCenter)
         }
@@ -167,6 +178,7 @@ struct MailPanelList: View {
                 }
             }
             .buttonStyle(MailIconButtonStyle())
+            .frame(height: WorkspaceLayout.controlsHeight)
             MailClosedNote(model: mail)
             if mail.place != .outbox {
                 // The same height either way: the search's scope takes the filters' place.
@@ -184,7 +196,7 @@ struct MailPanelList: View {
                 .frame(height: MailFilterChips.height)
             }
         }
-        .padding(.horizontal, 13).padding(.vertical, 12)
+        .padding(.horizontal, 13).padding(.bottom, mail.place == .outbox ? 0 : 10)
     }
 
     /// The whole sentence, in the title's tooltip: what was found, for what, and where.

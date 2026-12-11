@@ -78,7 +78,7 @@ struct MailReaderToolbar: View {
             }
         }
         .buttonStyle(MailIconButtonStyle()).font(.system(size: 14))
-        .padding(.horizontal, 15).padding(.vertical, 10)
+        .padding(.horizontal, 15).frame(height: WorkspaceLayout.controlsHeight)
         .sheet(item: $related) { row in MailRelatedMessages(model: model, origin: row) }
     }
 

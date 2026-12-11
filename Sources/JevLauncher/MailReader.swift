@@ -19,7 +19,6 @@ struct MailReader: View {
             VStack(alignment: .leading, spacing: 0) {
                 MailReaderToolbar(model: model, message: message, expanded: expanded, features: features,
                                   zoom: $zoom, fitsWidth: $fitsWidth, prefersPlain: $prefersPlain)
-                Divider()
                 MailReaderHeader(model: model, message: message, detail: model.detail, unsubscribe: unsubscribe,
                                  replies: conversation?.messages.count ?? 1)
                 if let detail = model.detail, !detail.attachments.isEmpty {

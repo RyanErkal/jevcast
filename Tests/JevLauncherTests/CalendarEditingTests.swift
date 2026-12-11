@@ -177,6 +177,26 @@ final class CalendarEditingTests: XCTestCase {
         XCTAssertEqual(notices.count, 2)
     }
 
+    func testOutsideDismissKeepsTheUnfinishedEventWithoutWritingIt() async throws {
+        let writer = FakeCalendarWriter(), page = page(writer)
+        let workspace = PageWindow(make: { _ in page }, settings: {}, switchPage: {})
+        _ = workspace.prepareForDisplay()
+        page.beginCreate()
+        await settle()
+        var editor = try XCTUnwrap(page.editing)
+        editor.draft.title = "Still drafting"
+        page.editing = editor
+        workspace.dismiss()
+        XCTAssertFalse(workspace.opened)
+        XCTAssertTrue(workspace.hasUnsavedChanges)
+        XCTAssertTrue(writer.saved.isEmpty)
+        _ = workspace.prepareForDisplay()
+        XCTAssertEqual(page.editing?.draft.title, "Still drafting")
+        page.saveEdit()
+        XCTAssertEqual(writer.saved.map(\.draft.title), ["Still drafting"])
+        workspace.dismiss()
+    }
+
     func testNewEventOpensTheEditorAndSavesToTheChosenCalendar() async {
         let writer = FakeCalendarWriter(), page = page(writer)
         page.opened(); defer { page.closed(handingOff: false) }

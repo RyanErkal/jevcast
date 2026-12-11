@@ -103,6 +103,24 @@ final class LauncherPagesTests: XCTestCase {
         XCTAssertEqual(page.keys, [.delete])
     }
 
+    @MainActor func testDismissingWorkspaceEndsOneSessionAndReopensWithoutActions() {
+        let page = SpyPage()
+        let workspace = PageWindow(make: { _ in page }, settings: {}, switchPage: {})
+        let panel = workspace.prepareForDisplay()
+        XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel))
+        XCTAssertTrue(panel.canBecomeKey)
+        workspace.toggleActions()
+        workspace.dismiss()
+        workspace.dismiss()
+        XCTAssertFalse(workspace.opened)
+        XCTAssertFalse(workspace.palette.visible)
+        XCTAssertEqual(page.closes, 1)
+        XCTAssertTrue(workspace.prepareForDisplay() === panel)
+        XCTAssertEqual(page.opens, 2)
+        XCTAssertTrue(panel.firstResponder === panel.contentView)
+        workspace.dismiss()
+    }
+
     @MainActor func testActionSearchKeepsDeleteAndReturnOutOfMail() throws {
         let page = SpyPage()
         var switches = 0
@@ -311,6 +329,7 @@ final class LauncherPagesTests: XCTestCase {
     let id = ViewID.mail
     var keys: [PageKey] = []
     var opens = 0
+    var closes = 0
     /// Inner levels open, such as an open message. Each Escape closes one.
     var innerLevels = 0
     func handle(_ key: PageKey) -> Bool { keys.append(key); return true }
@@ -320,6 +339,7 @@ final class LauncherPagesTests: XCTestCase {
         innerLevels -= 1; return true
     }
     func opened() { opens += 1 }
+    func closed(handingOff: Bool) { closes += 1 }
     func content() -> AnyView { AnyView(EmptyView()) }
 }
 

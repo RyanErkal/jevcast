@@ -102,6 +102,11 @@ struct SettingsLayout: View {
         ("Tools", [.search, .library, .windows, .ai, .automations])
     ]
 
+    init(navigation: SettingsNavigation, pane: @escaping (Tab, SettingsParts) -> AnyView) {
+        self.navigation = navigation
+        self.pane = pane
+    }
+
     var body: some View {
         let tab = navigation.selection
         let results = Tab.results(for: navigation.query, ordered: groups.flatMap(\.1))

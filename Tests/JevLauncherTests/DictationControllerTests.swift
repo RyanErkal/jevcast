@@ -53,6 +53,34 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertTrue(overlay.shown.isEmpty, "A chord or short tap must not flash the pill.")
     }
 
+    @MainActor func testImmediateStartDiscardsShortcutAndKeepsFirstAudioOfNextHold() async throws {
+        let engine = FakeDictationEngine(result: .success("first word"))
+        var pasted = [String]()
+        let (controller, preferences, capture, overlay, cleanup) = makeHarness(
+            engine: engine, startDelay: 0.35, insertText: { pasted.append($0); return .pasted })
+        defer { cleanup() }
+        preferences.dictationImmediateStart = true
+        controller.handle(.start)
+        try await waitForMicrophone(controller)
+        capture.emit(1)
+        controller.handle(.cancel)
+        XCTAssertTrue(overlay.shown.isEmpty)
+        XCTAssertEqual(engine.transcribeCount, 0)
+
+        controller.handle(.start)
+        try await waitForMicrophone(controller)
+        capture.emit(2)
+        XCTAssertEqual(engine.transcribeCount, 0, "The mic can buffer before recognition starts")
+        XCTAssertTrue(overlay.shown.isEmpty)
+        try await Task.sleep(for: .milliseconds(400))
+        capture.emit(3)
+        controller.handle(.finish(duration: 0.4))
+        await controller.lastDelivery?.value
+        XCTAssertEqual(engine.samples, [2, 3])
+        XCTAssertEqual(pasted, ["First word"])
+        XCTAssertEqual(overlay.shown, [.recording, .transcribing, .completed])
+    }
+
     @MainActor func testHoldPastDelayRecordsTranscribesPastesAndSaves() async throws {
         let engine = FakeDictationEngine(result: .success("hello world"))
         var pasted: [String] = []
@@ -444,6 +472,14 @@ private final class FakeAudioCapture: AudioCapturing {
         continuation?.finish(throwing: error)
         continuation = nil
     }
+
+    func emit(_ sample: Float) {
+        let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1)!
+        buffer.frameLength = 1
+        buffer.floatChannelData![0][0] = sample
+        continuation?.yield(buffer)
+    }
 }
 
 @MainActor
@@ -464,6 +500,7 @@ private final class FakeDictationEngine: DictationEngine, @unchecked Sendable {
     var hang: Bool
     var delay: TimeInterval
     var transcribeCount = 0
+    var samples = [Float]()
     var wasCancelled = false
 
     init(result: Result<String, Error> = .success(""), hang: Bool = false, delay: TimeInterval = 0) {
@@ -476,7 +513,7 @@ private final class FakeDictationEngine: DictationEngine, @unchecked Sendable {
                     status: @escaping @MainActor (String) -> Void) async throws -> String {
         transcribeCount += 1
         do {
-            for try await _ in audio {}
+            for try await buffer in audio { samples.append(buffer.floatChannelData![0][0]) }
             if hang {
                 try await Task.sleep(nanoseconds: 30_000_000_000)
             } else if delay > 0 {

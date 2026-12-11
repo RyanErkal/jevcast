@@ -1,6 +1,6 @@
 import Foundation
 
-/// The modifier state machine. The controller delays microphone activation until minimumHold.
+/// A hold must reach minimumHold to transcribe, even with immediate microphone capture.
 public struct DictationHold: Equatable, Sendable {
     public enum Event: Equatable, Sendable {
         /// Right Command went down (`true`) or up (`false`).

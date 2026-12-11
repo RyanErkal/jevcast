@@ -14,14 +14,14 @@ enum DictationSnapshots {
                 DictationPill(phase: .recording, elapsed: 1.2, levels: levels)
             }
             HStack(spacing: 0) {
-                DictationPill(phase: .processing, elapsed: 0.12, levels: levels)
+                DictationPill(phase: .processing, elapsed: 0.055, levels: levels)
                 DictationPill(phase: .processing, elapsed: 0.39)
-                DictationPill(phase: .completed, elapsed: 0.12)
+                DictationPill(phase: .completed, elapsed: 0)
             }
             HStack(spacing: 0) {
-                DictationPill(phase: .completed, elapsed: 0.24)
-                DictationPill(phase: .completed, elapsed: 0.41)
-                DictationPill(phase: .completed, elapsed: 0.24, reducedMotion: true)
+                DictationPill(phase: .completed, elapsed: 0.055)
+                DictationPill(phase: .completed, elapsed: 0.105)
+                DictationPill(phase: .completed, elapsed: 0.01, reducedMotion: true)
             }
         }
         .background(LinearGradient(colors: [Color(red: 0.18, green: 0.23, blue: 0.46),

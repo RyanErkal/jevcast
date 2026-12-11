@@ -66,6 +66,7 @@ final class DictationController: ObservableObject {
         var partial = ""
         var prefix = ""
         var retries = 0
+        var pillVisible = false
         init(_ destination: DictationDestination, options: DictationOptions) {
             self.destination = destination
             self.options = options
@@ -194,12 +195,16 @@ final class DictationController: ObservableObject {
         startCapture(current, after: pressed + .seconds(options.mode == .toggle ? 0 : startDelay))
     }
 
-    /// Shortcuts never request permission or start the microphone. Toggle mode has already
-    /// verified a solitary tap by the time it reaches this point.
+    /// With immediate start, only an already authorised microphone can run during the
+    /// shortcut window. The audio stream buffers in memory until the hold qualifies.
     private func startCapture(_ current: Recording, after deadline: ContinuousClock.Instant) {
         startTask = Task { @MainActor [weak self, current] in
-            if deadline > .now { try? await Task.sleep(until: deadline, clock: .continuous) }
             guard let self, self.recording === current, !Task.isCancelled else { return }
+            let launcherListening = current.destination.isLocal && (self.model.speech.isListening || self.model.speech.isStarting)
+            let early = !launcherListening && current.retries == 0 && current.options.mode == .hold &&
+                self.preferences.dictationImmediateStart && self.micAuthorization() == .authorized
+            if !early && deadline > .now { try? await Task.sleep(until: deadline, clock: .continuous) }
+            guard self.recording === current, !Task.isCancelled else { return }
             switch self.micAuthorization() {
             case .authorized: break
             case .notDetermined:
@@ -212,12 +217,14 @@ final class DictationController: ObservableObject {
             }
             let timing = PerformanceTrace.start("DictationStart")
             defer { PerformanceTrace.end("DictationStart", timing) }
-            if current.destination.isLocal { self.model.pauseListening() }
+            if launcherListening { self.model.pauseListening() }
             if current.retries == 0 { current.destination.identifyField() }
             let meter = DictationMeter()
             // start() queues the microphone before yielding the main actor to the panel.
             self.watchdog = Task { @MainActor [weak self] in
+                if deadline > .now { try? await Task.sleep(until: deadline, clock: .continuous) }
                 guard !Task.isCancelled, self?.recording === current else { return }
+                current.pillVisible = true
                 if current.retries == 0 { self?.overlay.show(.starting) }
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 guard !Task.isCancelled, let self, self.recording === current else { return }
@@ -227,10 +234,16 @@ final class DictationController: ObservableObject {
                 let (audio, format) = try await self.capture.start(meter: meter)
                 guard !Task.isCancelled, self.recording === current, let engine = self.configuredEngine(for: current) else { return }
                 self.watchdog?.cancel(); self.watchdog = nil
-                self.speakers?.engage()
-                self.overlay.show(.recording, meter: meter)
                 self.startTask = nil
+                let buffering = deadline > .now
+                if !buffering { self.showRecording(current, meter: meter) }
                 current.session = Task { @MainActor [weak self, weak current] in
+                    if buffering { try await Task.sleep(until: deadline, clock: .continuous) }
+                    try Task.checkCancellation()
+                    // A qualifying release may already have handed this stream to delivery.
+                    if buffering, let current, self?.recording === current {
+                        self?.showRecording(current, meter: meter)
+                    }
                     do {
                         return try await engine.transcribe(audio, format: format) { [weak self, weak current] status in
                             guard let current, self?.recording === current else { return }
@@ -244,10 +257,17 @@ final class DictationController: ObservableObject {
                     }
                 }
             } catch {
+                if deadline > .now { try? await Task.sleep(until: deadline, clock: .continuous) }
                 guard !Task.isCancelled, self.recording === current else { return }
                 self.failed(current, message: error.localizedDescription)
             }
         }
+    }
+
+    private func showRecording(_ current: Recording, meter: DictationMeter) {
+        speakers?.engage()
+        current.pillVisible = true
+        overlay.show(.recording, meter: meter)
     }
 
     private func interrupted(_ current: Recording, error: Error) {
@@ -292,7 +312,7 @@ final class DictationController: ObservableObject {
         refusal = nil
         guard let current = recording else { return }
         current.session?.cancel()
-        let visible = current.session != nil || watchdog != nil || current.retries > 0
+        let visible = current.pillVisible
         releaseCapture()
         if !finishing, !notices.isEmpty { presentDeliveryNotices() }
         else if visible { overlay.hide() }

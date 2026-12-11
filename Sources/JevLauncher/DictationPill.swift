@@ -1,10 +1,10 @@
 import SwiftUI
 
-/// The panel never changes size. Only its drawing contracts, leaving room around the rim for the glow.
+/// The panel never changes size. Only its drawing contracts, leaving room for a soft shadow.
 struct DictationPill: View {
     static let size = CGSize(width: 132, height: 62)
-    static let gatherDuration = 0.24
-    static let closeDuration = 0.53
+    static let gatherDuration = 0.125
+    static let closeDuration = 0.145
 
     enum Phase {
         case starting
@@ -25,31 +25,33 @@ struct DictationPill: View {
     let phase: Phase
     let elapsed: TimeInterval
     var levels: [Double] = []
-    var waveTime: TimeInterval = 0
     var reducedMotion = false
 
     var body: some View {
         Canvas { context, size in
             context.translateBy(x: size.width / 2, y: size.height / 2)
-            let drawing = Drawing(context: context)
-            if phase == .completed && !reducedMotion {
-                drawing.close(at: elapsed)
-                return
+            let close = phase == .completed ? Self.ease(elapsed / Self.closeDuration) : 0
+            let fold = phase == .processing ? Self.ease(elapsed / Self.gatherDuration) : (phase == .completed ? 1.0 : 0.0)
+            context.opacity = 1 - close
+            if !reducedMotion {
+                let scale = 1 - 0.16 * close
+                context.scaleBy(x: scale, y: scale)
             }
-            drawing.shell()
+            let drawing = Drawing(context: context)
+            drawing.shell(width: reducedMotion ? 104 : 104 - 70 * fold)
             switch phase {
             case .starting:
-                drawing.start(at: reducedMotion ? 0.12 : elapsed)
+                drawing.wave([], opacity: 0.5)
             case .recording:
-                drawing.wave(levels, at: reducedMotion ? 0 : waveTime)
+                drawing.wave(levels)
             case .processing:
-                if reducedMotion { drawing.star(radius: 6) }
-                else {
-                    if elapsed < Self.gatherDuration { drawing.wave(levels, at: waveTime, release: elapsed) }
-                    drawing.gather(at: elapsed)
+                if fold < 0.65 && !reducedMotion {
+                    drawing.wave(levels, opacity: 1 - fold / 0.65, scale: 1 - fold)
                 }
+                let pulse = reducedMotion ? 1 : 0.8 + 0.2 * cos(elapsed * 8)
+                drawing.star(opacity: reducedMotion ? 1 : Self.ease((fold - 0.4) / 0.6) * pulse)
             case .completed:
-                drawing.star(radius: 9)
+                drawing.star(opacity: 1)
             }
         }
         .frame(width: Self.size.width, height: Self.size.height)
@@ -57,73 +59,19 @@ struct DictationPill: View {
         .accessibilityLabel(phase.label)
     }
 
+    private static func ease(_ t: Double) -> Double {
+        let u = min(1, max(0, t))
+        return u * u * (3 - 2 * u)
+    }
+
     struct Drawing {
-        var context: GraphicsContext
-        static let blue = Color(red: 0.32, green: 0.49, blue: 1)
-        static let azure = Color(red: 0.30, green: 0.73, blue: 1)
-        static let ice = Color(red: 0.53, green: 0.96, blue: 1)
-        static let frost = Color(red: 0.85, green: 0.99, blue: 1)
-        static let shellFill = Gradient(colors: [
-            Color(red: 0.078, green: 0.094, blue: 0.137),
-            Color(red: 0.027, green: 0.035, blue: 0.063),
-            Color(red: 0.012, green: 0.016, blue: 0.031)
-        ])
-        static let rim = Gradient(stops: [
-            .init(color: .white.opacity(0.53), location: 0),
-            .init(color: .white.opacity(0.21), location: 0.24),
-            .init(color: .white.opacity(0.10), location: 0.75),
-            .init(color: .white.opacity(0.27), location: 1)
-        ])
+        let context: GraphicsContext
 
-        func shell(width: Double = 104, height: Double = 34, opacity: Double = 1, glow: Double = 0) {
-            guard height >= 0.25 else { return }
-            let rect = CGRect(x: -width / 2, y: -height / 2, width: width, height: height)
-            let path = Path(roundedRect: rect, cornerRadius: height / 2)
-            let top = CGPoint(x: 0, y: rect.minY), bottom = CGPoint(x: 0, y: rect.maxY)
-            var fill = context
-            fill.opacity = opacity
-            fill.addFilter(.shadow(color: .black.opacity(0.46), radius: 5, y: 3))
-            fill.fill(path, with: .linearGradient(Self.shellFill, startPoint: top, endPoint: bottom))
-            var rim = context
-            rim.opacity = opacity
-            rim.stroke(path, with: .linearGradient(Self.rim, startPoint: top, endPoint: bottom), lineWidth: 0.55)
-            if glow > 0.01 {
-                rim.stroke(path, with: .color(Self.ice.opacity(glow)), lineWidth: 0.65)
-                rim.fill(path, with: .color(Self.azure.opacity(glow * 0.20)))
-            }
-        }
-
-        func pixel(_ x: Double, _ y: Double, _ color: Color, _ opacity: Double, size: Double = 2) {
-            guard opacity > 0.01 else { return }
-            let rect = CGRect(x: x - size / 2, y: y - size / 2, width: size, height: size)
-            context.fill(Path(rect), with: .color(color.opacity(min(1, opacity))))
-        }
-
-        func glow(_ color: Color, _ opacity: Double, _ width: Double, _ height: Double) {
-            guard width > 0.1, height > 0.1, opacity > 0.01 else { return }
+        func shell(width: Double) {
+            let rect = CGRect(x: -width / 2, y: -17, width: width, height: 34)
             var layer = context
-            layer.scaleBy(x: width, y: height)
-            let gradient = Gradient(colors: [color.opacity(opacity), color.opacity(0)])
-            layer.fill(Path(CGRect(x: -1, y: -1, width: 2, height: 2)),
-                       with: .radialGradient(gradient, center: .zero, startRadius: 0, endRadius: 1))
-        }
-
-        func star(radius: Double, opacity: Double = 1, flare: Double = 0) {
-            guard radius > 0.1 else { return }
-            glow(Self.azure, 0.42 * opacity, radius * 2.4, radius * 2.1)
-            glow(Self.ice, 0.34 * opacity, radius * 1.15, radius * 1.1)
-            glow(Self.frost, flare * 0.68, radius * 3.3, 2)
-            // Fill the four arms first, then the stepped shoulders of the Jevcast star.
-            for y in -6...6 {
-                for x in -6...6 {
-                    let near = min(abs(x), abs(y)), far = max(abs(x), abs(y))
-                    guard near < 3 else { continue }
-                    let distance = Double(far) + (near == 0 ? 0 : near == 1 ? 2.6 : 3.7)
-                    let light = min(1, radius / 2 - distance + 0.55)
-                    let color: Color = far < 2 ? .white : far < 3 ? Self.frost : far < 5 ? Self.ice : Self.azure
-                    pixel(Double(x * 2), Double(y * 2), color, light * opacity)
-                }
-            }
+            layer.addFilter(.shadow(color: .black.opacity(0.24), radius: 4, y: 2))
+            layer.fill(Path(roundedRect: rect, cornerRadius: 17), with: .color(.black.opacity(0.88)))
         }
     }
 }

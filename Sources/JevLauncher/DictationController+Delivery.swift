@@ -60,6 +60,10 @@ extension DictationController {
                 switch destination.insert(text, external: self.insertText) {
                 case .pasted:
                     if destination.usesClipboard { self.lastPaste = ProcessInfo.processInfo.systemUptime }
+                    // Let the pill fade during the caret check. A missed paste still offers Copy.
+                    if self.deliveries.count == 1, self.notices.isEmpty, self.recording == nil {
+                        self.overlay.show(.completed)
+                    }
                     if try await destination.pasteAppearsMissed() { self.notices.append(.init(message: "Paste not confirmed.", text: text)) }
                     else if !saved && retention != .none { self.notices.append(.init(message: "Could not save dictation history.", text: text)) }
                     else if current.retries > 0 { self.notices.append(.init(message: "Microphone changed. Check the text.", text: text)) }
@@ -103,7 +107,7 @@ extension DictationController {
 
     func presentDeliveryNotices() {
         defer { notices.removeAll() }
-        guard let first = notices.first else { overlay.show(.completed); return }
+        guard let first = notices.first else { return }
         let text = notices.compactMap(\.text).joined(separator: "\n")
         let message = notices.count == 1 ? first.message : "\(notices.count) dictations need attention. " + first.message
         if !text.isEmpty { overlay.offerCopy(text, message: message) }

@@ -21,6 +21,13 @@ struct DictationSettings: View {
             Picker("Recording", selection: $dictation.options.mode) {
                 ForEach(DictationOptions.Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
+            if dictation.options.mode == .hold {
+                Toggle(isOn: $preferences.dictationImmediateStart) {
+                    Text("Start listening on key down")
+                    Text("The mic starts immediately. Short taps and shortcuts discard the audio without transcribing it.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Picker("Language", selection: $dictation.options.language) {
                 Text("Mac language").tag("")
                 if !dictation.options.language.isEmpty, !languages.contains(dictation.options.language) {

@@ -115,6 +115,7 @@ final class DictationOverlay: DictationOverlaying {
         let panel = NSPanel(contentRect: NSRect(origin: .zero, size: size),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         panel.isFloatingPanel = true
+        panel.animationBehavior = .none
         panel.level = .statusBar
         panel.backgroundColor = .clear
         panel.isOpaque = false

@@ -22,7 +22,7 @@ struct DictationPillPlayback {
         let waveTime = phase == .processing ? since : now
         let showsWave = phase == .recording || (phase == .processing && elapsed < DictationPill.gatherDuration)
         let levels = showsWave ? meter?.columns(at: waveTime) ?? [] : []
-        return DictationPill(phase: phase, elapsed: elapsed, levels: levels, waveTime: waveTime, reducedMotion: reducedMotion)
+        return DictationPill(phase: phase, elapsed: elapsed, levels: levels, reducedMotion: reducedMotion)
     }
 }
 

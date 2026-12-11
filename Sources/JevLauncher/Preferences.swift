@@ -26,6 +26,7 @@ final class Preferences: ObservableObject {
     @Published var aiWritingSendsDictation: Bool { didSet { defaults.set(aiWritingSendsDictation, forKey: AIWritingStorageKeys.sendsDictation) } }
     /// Hold Right Command to dictate into the front app. Off until the user turns it on.
     @Published var dictationEnabled: Bool { didSet { defaults.set(dictationEnabled, forKey: "dictationEnabled") } }
+    @Published var dictationImmediateStart: Bool { didSet { defaults.set(dictationImmediateStart, forKey: "dictationImmediateStart") } }
     @Published var dictationRetention: DictationRetention { didSet { defaults.set(dictationRetention.rawValue, forKey: "dictationRetention") } }
     @Published var edgeSnapping: Bool { didSet { defaults.set(edgeSnapping, forKey: "edgeSnapping") } }
     @Published var windowShortcuts: Bool { didSet { defaults.set(windowShortcuts, forKey: "windowShortcuts") } }
@@ -125,6 +126,7 @@ final class Preferences: ObservableObject {
         aiWritingSendsUnreadMail = d.bool(forKey: AIWritingStorageKeys.sendsUnreadMail)
         aiWritingSendsDictation = d.bool(forKey: AIWritingStorageKeys.sendsDictation)
         dictationEnabled = d.bool(forKey: "dictationEnabled")
+        dictationImmediateStart = d.bool(forKey: "dictationImmediateStart")
         dictationRetention = d.string(forKey: "dictationRetention").flatMap(DictationRetention.init(rawValue:)) ?? .days30
         edgeSnapping = d.bool(forKey: "edgeSnapping")
         windowShortcuts = d.bool(forKey: "windowShortcuts")

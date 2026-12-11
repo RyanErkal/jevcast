@@ -110,7 +110,7 @@ final class SearchRegressionTests: XCTestCase {
         model.preferences.customCommands = [CustomCommand(name: "Launch Reader", command: "true")]
         model.rebuild()
         let exactID = model.selectedID
-        try await Task.sleep(nanoseconds: 180_000_000)
+        await model.aiWork?.value
         XCTAssertEqual(model.selectedID, exactID)
         XCTAssertEqual(model.selected?.title, "Launch Reader")
     }
@@ -133,7 +133,7 @@ final class SearchRegressionTests: XCTestCase {
         let safari = try XCTUnwrap(model.catalogue.entries.first { $0.name == "Safari" })
         model.preferences.learn("launch reader", id: safari.id)
         model.updateQuery("launch reader", typed: true)
-        try await Task.sleep(nanoseconds: 180_000_000)
+        await model.aiWork?.value
         XCTAssertEqual(model.selectedID, safari.id)
         model.preferences.customCommands = [CustomCommand(name: "Launch Reader", command: "true")]
         model.rebuild()
@@ -146,7 +146,7 @@ final class SearchRegressionTests: XCTestCase {
         let safari = try XCTUnwrap(model.catalogue.entries.first { $0.name == "Safari" })
         model.preferences.learn("launch reader", id: safari.id)
         model.updateQuery("launch reader", typed: true)
-        try await Task.sleep(nanoseconds: 180_000_000)
+        await model.aiWork?.value
         XCTAssertEqual(model.selectedID, safari.id)
         model.preferences.hiddenApps = [safari.id]
         model.rebuild()

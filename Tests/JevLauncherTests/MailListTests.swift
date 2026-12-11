@@ -16,10 +16,13 @@ final class MailListTests: XCTestCase {
         var boxes = [MailMailbox(rowID: 1, url: "imap://demo/INBOX", unread: 1, total: 2, serverRole: .inbox),
                      MailMailbox(rowID: 2, url: "imap://demo/Trash", unread: 0, total: 0, serverRole: .trash)]
         if accounts > 1 { boxes.append(MailMailbox(rowID: 20, url: "imap://personal/INBOX", unread: 0, total: 1, serverRole: .inbox)) }
-        let messages = (1...count).map { index in
-            MailSummary(rowID: Int64(index), mailbox: accounts > 1 && index % 2 == 0 ? 20 : 1, subject: "Subject \(index)",
-                        senderName: "Ada", senderAddress: "ada@example.com", snippet: "",
-                        date: Date().addingTimeInterval(Double(-index * 60)), read: false, flagged: false, conversation: Int64(index))
+        let messages = (1...count).map { index -> MailSummary in
+            let id = Int64(index)
+            let mailbox: Int64 = accounts > 1 && index.isMultiple(of: 2) ? 20 : 1
+            let date = Date().addingTimeInterval(-60 * Double(index))
+            return MailSummary(rowID: id, mailbox: mailbox, subject: "Subject \(index)",
+                               senderName: "Ada", senderAddress: "ada@example.com", snippet: "",
+                               date: date, read: false, flagged: false, conversation: id)
         }
         model.installDemo(mailboxes: boxes, messages: messages)
         model.serverDrafts = MailServerDraftCoordinator(model: model, save: nil, remove: nil, cleanupStore: nil)

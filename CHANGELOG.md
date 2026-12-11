@@ -2,6 +2,13 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
+## [1.26.1] - 2026-12-11
+
+- Mail and Calendar now open as launcher panels. Click outside or switch apps to dismiss them. Switch panels from the toolbar. Open drafts and unfinished events are kept.
+- The toolbar and actions share one header. Mail’s column dividers start below the controls.
+- In Settings › Voice, turn on **Start listening on key down** to buffer audio while the dictation shortcut is held. Short taps and shortcuts discard the audio without transcribing it.
+- The borderless dictation pill follows voice volume, folds on release and fades as the text goes in.
+
 ## [1.26.0] - 2026-12-11
 
 - Dictation starts microphone capture before drawing the panel. A small blue wave follows your voice without showing the transcript. The pill closes around a star when insertion succeeds.

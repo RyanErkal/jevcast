@@ -64,6 +64,8 @@ Unit tests cannot prove these. Do them on a Mac with a real keyboard, and record
 
 **Sources, AI writing, and Mail:**
 
+- [ ] Open Mail or Calendar over another app. Click outside the panel. It dismisses without activating the control underneath. Switch panels, open Settings, and switch apps. No backdrop remains. Reopen an unfinished event and a mail draft. Neither was sent or saved as a new event.
+
 - [ ] `scheduled tasks` lists your agents with plain-words schedules. Turn Off and Turn On change a test agent, and the row updates.
 - [ ] `calendar` and `reminders` ask for access once, then list items. Join Call opens a meeting link. Complete removes a reminder.
 - [ ] `remind me to test in 2 minutes` makes a reminder that notifies. `add event test tomorrow 3pm` adds an event.
@@ -80,7 +82,7 @@ Unit tests cannot prove these. Do them on a Mac with a real keyboard, and record
 **Clipboard, dictation, and the Hyper key:**
 
 - [ ] Copy text, an image, and a file. `clip` lists them, the Clipboard view previews each one, and Return copies. A copy from a password manager is not recorded.
-- [ ] On macOS 26, hold Right Command in TextEdit and speak. The blue wave responds without showing text. Release the key. The text goes in, the pill closes around a star, and the clipboard is as it was before. Start another hold during the close and check that the new wave stays visible.
+- [ ] On macOS 26, hold Right Command in TextEdit and speak. The blue wave responds without showing text. Release the key. The pill contracts on release and fades as the text goes in. Check that the clipboard is as it was before. With Start listening on key down on, speak immediately and check the first word. A short tap or a shortcut must not transcribe or paste. Start another hold during the close and check that the new wave stays visible.
 - [ ] With the Hyper key on, Caps Lock and M opens the Mail view, and Caps Lock alone types no capitals. After you turn Hyper off or quit, Caps Lock works as before. After a forced quit, the next launch puts Caps Lock back.
 - [ ] Settings › Keys lists every shortcut, and `keys` in the launcher opens it.
 

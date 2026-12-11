@@ -1,6 +1,6 @@
 # Mail
 
-Open the Mail window with Hyper–M or `inbox`. The gear at the bottom of the
+Open the Mail panel with Hyper–M or `inbox`. Click outside it to dismiss it. The gear at the bottom of the
 sidebar opens Mail Settings (Rules, Offline & Storage, Aliases & Signatures, and
 the other tool pages); while the sidebar is hidden, they are under Mail Settings in
 the list's ⋯ menu and in ⌘K. Escape returns from a tool to the previous draft or list.

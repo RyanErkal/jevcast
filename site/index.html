@@ -456,11 +456,11 @@
         <div class="wrap windows-grid">
           <div class="windows-copy">
             <h2 id="dictation-title">Dictate where you type.</h2>
-            <p>Hold Right Command, speak and release to insert your words. A blue wave follows your voice. A star appears when the text goes in. Switch to tap mode for longer notes.</p>
-            <p>Turn on Dictation in Settings › Voice. Choose a language and add names to your dictionary. Speech recognition runs on your Mac with macOS 26 or later.</p>
+            <p>Hold Right Command, speak and release to insert your words. A blue wave follows your voice and folds into a star when you let go. Switch to tap mode for longer notes.</p>
+            <p>Turn on Dictation in Settings › Voice. Enable <strong>Start listening on key down</strong> to catch your first word as the speech model gets ready. Speech recognition runs on your Mac with macOS 26 or later.</p>
           </div>
           <figure class="speech-example">
-            <figcaption><kbd>⌘</kbd> Right Command <img src="images/dictation-wave.png" width="132" height="62" loading="lazy" alt="Blue voice waveform in the dictation pill" /></figcaption>
+            <figcaption><kbd>⌘</kbd> Right Command <img src="images/dictation-wave.png?v=1.26.1" width="132" height="62" loading="lazy" alt="Blue voice waveform in the dictation pill" /></figcaption>
             <blockquote>Friday works for me. Can we move the design review to two?</blockquote>
             <p>Switched apps before the text arrived? Copy it from the prompt or search <code>dictation history</code> if you keep transcripts.</p>
           </figure>
@@ -470,13 +470,13 @@
       <section class="section" id="mail" aria-labelledby="mail-title">
         <div class="wrap windows-grid">
           <div class="windows-copy">
-            <h2 id="mail-title">Keep your inbox open.</h2>
-            <p>Type <code>inbox</code> to reopen Mail in its own window. Open a reply beside the conversation, switch between drafts and pick up where you left off.</p>
+            <h2 id="mail-title">Check Mail, then get back to work.</h2>
+            <p>Type <code>inbox</code> to open Mail over your work. Click outside to dismiss it. Your draft stays ready for the next time you open Mail.</p>
             <p>Use Space to read a message one page at a time. Press <kbd>⌘F</kbd> to search or <kbd>⌘K</kbd> to find actions like Archive and Snooze.</p>
             <p><a href="https://github.com/RyanErkal/jevcast/blob/main/docs/MAIL_FEATURES.md">Mail guide</a></p>
           </div>
           <figure class="auto-shot">
-            <img src="images/window-mail.png?v=1.26.0" width="2500" height="1664" loading="lazy" alt="Mail window with two accounts, inbox filters and a message with an attached agenda beside the list." />
+            <img src="images/window-mail.png?v=1.26.1" width="2500" height="1664" loading="lazy" alt="Mail panel with two accounts, inbox filters and a message with an attached agenda beside the list." />
           </figure>
         </div>
       </section>
@@ -485,17 +485,17 @@
         <div class="wrap windows-grid">
           <div class="windows-copy">
             <h2 id="calendar-title">Plan a meeting as you reply.</h2>
-            <p>Switch to Calendar from the Mail toolbar or open <code>calendar</code> beside your inbox. Find a free slot, drag to set the time and choose when to get a reminder.</p>
+            <p>Switch from Mail to Calendar in the toolbar or type <code>calendar</code>. Drag to choose a time. Click outside to dismiss the panel and finish the event later.</p>
             <p>View Mac and Google calendars together. Google starts read-only. Allow event changes for an account to invite guests, add a Meet link and respond to invitations.</p>
             <p><a href="https://github.com/RyanErkal/jevcast/blob/main/docs/DEVELOPMENT.md#calendar">Google Calendar setup</a></p>
           </div>
           <figure class="auto-shot">
             <img
-              src="images/window-calendar.png?v=1.26.0"
+              src="images/window-calendar.png?v=1.26.1"
               width="2500"
               height="1664"
               loading="lazy"
-              alt="Calendar window in 3 Days view with a team stand-up, lunch and a design review on the hourly grid, and a button to switch to Mail."
+              alt="Calendar panel in 3 Days view with a team stand-up, lunch and a design review on the hourly grid, and a button to switch to Mail."
             />
           </figure>
         </div>
@@ -612,11 +612,11 @@ scripts/build.sh</code></pre>
           </div>
           <ol class="releases">
             <li class="release">
-              <div class="release-head"><span class="release-tag">1.26.0</span><time datetime="2026-12-11">11 December 2026</time></div>
+              <div class="release-head"><span class="release-tag">1.26.1</span><time datetime="2026-12-11">11 December 2026</time></div>
               <ul>
-                <li>Dictation starts listening sooner. A blue wave shows when the microphone picks up your voice.</li>
-                <li>Mail and Calendar open without focusing search. Press ⌘F to search or ⌘K to find an action.</li>
-                <li>Press ⌘F in Settings to find a section by name or task.</li>
+                <li>Click outside Mail or Calendar to dismiss it. Reopen the panel to finish a draft or event.</li>
+                <li>Mail and Calendar now share a simpler header. Press ⌘F to search or ⌘K to find an action.</li>
+                <li>Dictation can start listening on key down. The new wave follows your volume and closes faster.</li>
               </ul>
             </li>
           </ol>

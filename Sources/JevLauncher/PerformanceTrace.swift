@@ -11,8 +11,9 @@ enum PerformanceTrace {
     }
     static func end(_ name: StaticString, _ start: (OSSignpostID, TimeInterval)) {
         os_signpost(.end, log: log, name: name, signpostID: start.0)
+        let ms = (ProcessInfo.processInfo.systemUptime - start.1) * 1000
+        if ms > 100 { AppHealth.slow(name, milliseconds: ms) }
         if CommandLine.arguments.contains("--trace-latency") {
-            let ms = (ProcessInfo.processInfo.systemUptime - start.1) * 1000
             print(String(format: "[Jev timing] %@ %.2f ms", String(describing: name), ms))
             fflush(stdout)
         }

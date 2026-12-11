@@ -1,3 +1,4 @@
+import AudioInput
 import AVFoundation
 import Foundation
 
@@ -10,6 +11,10 @@ protocol AudioCapturing: AnyObject {
 /// Microphone audio for one dictation. Buffers stay in memory and are never written to disk.
 /// Engine setup and teardown run on a dedicated serial queue so `@MainActor` never stalls.
 final class AudioCapture: AudioCapturing, @unchecked Sendable {
+    enum Failure: LocalizedError {
+        case routeChanged
+        var errorDescription: String? { "The microphone changed. Try again." }
+    }
     /// Caps buffered PCM audio in memory (~85 s at 48 kHz / 4096 frames) if the consumer stalls.
     static let maxBufferedBuffers = 1024
 
@@ -40,9 +45,10 @@ final class AudioCapture: AudioCapturing, @unchecked Sendable {
     }
 
     func stop() {
-        _ = nextToken()
+        let stop = nextToken()
         queue.async { [weak self] in
-            self?.stopOnQueue(error: nil)
+            guard let self, let active = self.activeToken, active < stop else { return }
+            self.stopOnQueue(error: nil)
         }
     }
 
@@ -54,7 +60,8 @@ final class AudioCapture: AudioCapturing, @unchecked Sendable {
         }
         guard shouldStop else { return }
         queue.async { [weak self] in
-            self?.stopOnQueue(error: nil)
+            guard let self, self.activeToken == token else { return }
+            self.stopOnQueue(error: nil)
         }
     }
 
@@ -71,53 +78,48 @@ final class AudioCapture: AudioCapturing, @unchecked Sendable {
 
     private func startOnQueue(token: UInt64,
                               result: CheckedContinuation<(audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat), Error>) {
-        stopOnQueue(error: nil)
         guard isRequested(token) else { result.resume(throwing: CancellationError()); return }
-
+        stopOnQueue(error: nil)
         let engine = AVAudioEngine()
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else {
-            result.resume(throwing: LauncherError("No microphone is available."))
-            return
-        }
         let (stream, continuation) = AsyncThrowingStream.makeStream(
             of: AVAudioPCMBuffer.self,
             bufferingPolicy: .bufferingNewest(Self.maxBufferedBuffers)
         )
-        input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
+        guard let format = JevPrepareInput(engine, 4096, { [weak self] buffer, _ in
             guard let self, self.isRequested(token) else { return }
-            continuation.yield(buffer)
+            if case .dropped = continuation.yield(buffer) {
+                continuation.finish(throwing: LauncherError("The microphone buffer filled. Try a shorter recording."))
+            }
+        }) else {
+            continuation.finish()
+            result.resume(throwing: LauncherError("Could not prepare the microphone. Check the audio input."))
+            return
         }
         let observer = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
         ) { [weak self] _ in
             self?.queue.async { [weak self] in
                 guard let self, self.activeToken == token else { return }
-                self.stopOnQueue(error: LauncherError("Audio input changed. Try again."))
+                self.stopOnQueue(error: Failure.routeChanged)
             }
         }
-        engine.prepare()
         guard isRequested(token) else {
             NotificationCenter.default.removeObserver(observer)
-            input.removeTap(onBus: 0)
+            JevStopInput(engine)
             continuation.finish()
             result.resume(throwing: CancellationError())
             return
         }
-        do {
-            try engine.start()
-        } catch {
+        guard JevStartInput(engine) else {
             NotificationCenter.default.removeObserver(observer)
-            input.removeTap(onBus: 0)
+            JevStopInput(engine)
             continuation.finish()
             result.resume(throwing: LauncherError("The microphone could not start."))
             return
         }
         guard isRequested(token) else {
             NotificationCenter.default.removeObserver(observer)
-            input.removeTap(onBus: 0)
-            engine.stop()
+            JevStopInput(engine)
             continuation.finish()
             result.resume(throwing: CancellationError())
             return
@@ -134,8 +136,7 @@ final class AudioCapture: AudioCapturing, @unchecked Sendable {
             NotificationCenter.default.removeObserver(observer)
             configurationObserver = nil
         }
-        engine?.inputNode.removeTap(onBus: 0)
-        if let engine, engine.isRunning { engine.stop() }
+        if let engine { JevStopInput(engine) }
         engine = nil
         activeToken = nil
         if let error {

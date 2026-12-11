@@ -28,8 +28,53 @@ public enum DictationRetention: String, CaseIterable, Codable, Sendable {
 
 /// Dictation history as JSON Lines, one file per day, such as "2026-09-24.jsonl".
 public struct TranscriptStore: Sendable {
+    private static let writes = DispatchQueue(label: "Jevcast.Dictation.history", qos: .utility)
     public let folder: URL
     public init(folder: URL) { self.folder = folder }
+
+    /// The caller needs to know whether the transcript is recoverable. Serialize with edits and
+    /// retention changes so an older write cannot resurrect history the user just cleared.
+    public func record(_ transcript: Transcript, retention: DictationRetention) async -> Bool {
+        guard retention != .none else { return false }
+        return await withCheckedContinuation { result in
+            Self.writes.async {
+                do {
+                    try append(transcript, retention: retention)
+                    pruneFiles(retention, now: Date())
+                    result.resume(returning: true)
+                } catch { result.resume(returning: false) }
+            }
+        }
+    }
+
+    /// Replace only an unchanged entry. The temp file and its replacement are owner-only.
+    public func edit(_ entry: Transcript, text: String) async throws {
+        try await withCheckedThrowingContinuation { (result: CheckedContinuation<Void, Error>) in
+            Self.writes.async {
+                do {
+                    let file = folder.appendingPathComponent(Self.dayName(entry.date) + ".jsonl")
+                    let lines = try Data(contentsOf: file).split(separator: 0x0A, omittingEmptySubsequences: false)
+                    let decoder = Self.decoder()
+                    let matches = lines.indices.filter { (try? decoder.decode(Transcript.self, from: Data(lines[$0]))) == entry }
+                    guard matches.count == 1, let index = matches.first else { throw CocoaError(.fileReadUnknown) }
+                    let updated = Transcript(text: text, date: entry.date, duration: entry.duration, target: entry.target, engine: entry.engine)
+                    let replacement = try Self.encoder().encode(updated)
+                    var output = Data()
+                    for i in lines.indices {
+                        if i > 0 { output.append(0x0A) }
+                        output.append(i == index ? replacement : Data(lines[i]))
+                    }
+                    let temp = folder.appendingPathComponent(UUID().uuidString)
+                    guard FileManager.default.createFile(atPath: temp.path, contents: output, attributes: [.posixPermissions: 0o600]) else {
+                        throw CocoaError(.fileWriteUnknown)
+                    }
+                    defer { try? FileManager.default.removeItem(at: temp) }
+                    guard rename(temp.path, file.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                    result.resume()
+                } catch { result.resume(throwing: error) }
+            }
+        }
+    }
 
     /// Adds one entry, unless the retention keeps none.
     public func append(_ transcript: Transcript, retention: DictationRetention) throws {
@@ -58,15 +103,22 @@ public struct TranscriptStore: Sendable {
         let decoder = Self.decoder()
         return dayFiles().flatMap { file -> [Transcript] in
             guard let data = try? Data(contentsOf: file) else { return [] }
-            return data.split(separator: 0x0A).compactMap { try? decoder.decode(Transcript.self, from: Data($0)) }
+            return data.split(separator: 0x0A).reversed().compactMap { try? decoder.decode(Transcript.self, from: Data($0)) }
         }
         .sorted { $0.date > $1.date }
     }
 
     /// Deletes day files older than the retention allows. `.none` deletes everything.
     public func prune(_ retention: DictationRetention, now: Date = Date()) {
+        Self.writes.sync { pruneFiles(retention, now: now) }
+    }
+
+    private func pruneFiles(_ retention: DictationRetention, now: Date) {
         guard let maxAge = retention.maxAge else { return }
-        guard maxAge > 0 else { deleteAll(); return }
+        guard maxAge > 0 else {
+            for file in dayFiles() { try? FileManager.default.removeItem(at: file) }
+            return
+        }
         let oldestKept = Self.dayName(now.addingTimeInterval(-maxAge))
         for file in dayFiles() where file.deletingPathExtension().lastPathComponent < oldestKept {
             try? FileManager.default.removeItem(at: file)
@@ -74,7 +126,7 @@ public struct TranscriptStore: Sendable {
     }
 
     public func deleteAll() {
-        for file in dayFiles() { try? FileManager.default.removeItem(at: file) }
+        prune(.none)
     }
 
     private func dayFiles() -> [URL] {

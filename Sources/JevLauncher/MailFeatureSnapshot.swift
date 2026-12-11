@@ -6,7 +6,7 @@ struct MailFeatureSnapshot: Sendable {
     let observations: [MailRuleMessage]
     let targets: [String: MailRuleNativeTarget]
 
-    static func read(root: String, full: Bool) throws -> Self {
+    static func read(root: String, full: Bool, known: Set<String> = [], since: Date = .distantPast) throws -> Self {
         let boxes = try MailStore.mailboxes(root: root)
         let selected = full ? boxes.filter(\.inAllMail) : boxes.filter { $0.role == .inbox }
         var query = MailStore.Query(mailboxes: selected.map(\.rowID), limit: 200, dedupe: true,
@@ -20,7 +20,10 @@ struct MailFeatureSnapshot: Sendable {
                 guard let box = MailMailbox.actionTarget(for: row, in: boxes) else { continue }
                 let key = box.accountID + ":" + row.messageKey
                 guard targets[key] == nil else { continue }
-                let detail = MailStore.message(root: root, mailbox: box, rowID: row.rowID)
+                // A refresh only runs rules on new arrivals. Parsing up to 1,200 old MIME
+                // files for every change delayed the next notification and the reader.
+                let needsRecipients = full || (!known.contains(key) && row.date >= since)
+                let detail = needsRecipients ? MailStore.message(root: root, mailbox: box, rowID: row.rowID) : nil
                 let recipients = [detail?.header("To"), detail?.header("Cc")].compactMap { $0 }.flatMap { MailAddress.list($0).map(\.address) }
                 observations.append(.init(id: key, accountID: box.accountID, mailboxID: box.rowID, mailboxPath: box.path,
                     from: row.senderAddress, to: recipients, subject: row.subject, receivedAt: row.date, isRead: row.read, isFlagged: row.flagged))

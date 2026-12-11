@@ -8,7 +8,7 @@ struct MailSavedDraftList: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("On this Mac").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 ForEach(model.savedDrafts) { saved in
-                    Button { model.restoreSavedDraft(saved) } label: {
+                    Button { model.switchDraft(to: saved.id) } label: {
                         HStack {
                             Image(systemName: "doc.text")
                             VStack(alignment: .leading, spacing: 2) {

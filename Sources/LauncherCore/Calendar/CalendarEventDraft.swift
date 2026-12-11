@@ -1,7 +1,7 @@
 import Foundation
 
 /// What the event editor holds: a new event, or the changed fields of an existing one.
-public struct CalendarEventDraft: Equatable, Sendable {
+public struct CalendarEventDraft: Equatable, Sendable, Codable {
     public var title: String
     public var start: Date
     public var end: Date
@@ -9,6 +9,14 @@ public struct CalendarEventDraft: Equatable, Sendable {
     public var calendarID: String?
     public var location: String
     public var notes: String
+    public var timeZoneID: String = TimeZone.current.identifier
+    public var guests = ""
+    public var addMeet = false
+    public var repeatEvery: CalendarRepeat = .never
+    public var repeatInterval = 1
+    public var repeatCount: Int?
+    /// nil preserves existing reminders or the calendar's default. -1 removes them.
+    public var reminderMinutes: Int?
 
     public init(title: String = "", start: Date, end: Date, allDay: Bool = false, calendarID: String? = nil,
                 location: String = "", notes: String = "") {
@@ -35,6 +43,18 @@ public struct CalendarEventDraft: Equatable, Sendable {
     public var problem: String? {
         if trimmedTitle.isEmpty { return "Add a title." }
         if trimmedTitle.count > 500 { return "The title is too long." }
+        if notes.utf8.count > 100_000 || location.utf8.count > 4096 { return "Shorten the location or notes." }
+        if TimeZone(identifier: timeZoneID) == nil { return "Choose a time zone." }
+        if !(1...99).contains(repeatInterval) || repeatCount.map({ !(2...999).contains($0) }) == true {
+            return "Check the repeat interval and number of events."
+        }
+        if let reminderMinutes, !(-1...40_320).contains(reminderMinutes) { return "Choose a reminder up to four weeks ahead." }
+        let addresses = guestEmails
+        if addresses.count > 200 || !addresses.allSatisfy({
+            $0.utf8.count <= 254 && $0.range(of: #"^[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+$"#, options: .regularExpression) != nil
+        }) || Set(addresses.map { $0.lowercased() }).count != addresses.count {
+            return "Enter up to 200 different guest email addresses."
+        }
         if !allDay && end <= start { return "The end must be after the start." }
         if allDay && end < start { return "The last day must not be before the first day." }
         if end.timeIntervalSince(start) > 366 * 86_400 { return "An event can be at most one year long." }

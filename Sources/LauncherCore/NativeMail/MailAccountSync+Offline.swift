@@ -73,6 +73,11 @@ extension MailAccountSync {
     /// the server move and local removal both complete. This survives a crash at an uncertain
     /// point without replaying the move automatically.
     func replayOfflineActions() async {
+        // Actor methods reenter while awaiting IMAP. Never admit a second replay of a move.
+        guard !replayingOfflineActions else { return }
+        if case .failed(_, signIn: true) = state { return }
+        replayingOfflineActions = true
+        defer { replayingOfflineActions = false }
         let actions: [MailOfflineAction]
         do {
             actions = try await store.offlineActions(accountID: account.id, states: [.pending])

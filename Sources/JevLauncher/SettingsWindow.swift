@@ -101,7 +101,7 @@ final class SettingsWindow: NSWindowController, NSToolbarDelegate {
         switch tab {
         case .general: GeneralSettings(preferences: preferences, status: status, updates: updates, speech: model.speech, windows: model.windows, keys: model.keys, history: model.clipboard, changed: changed, resized: resized)
         case .search: SearchSettings(preferences: preferences, catalogue: catalogue)
-        case .keys: Form { KeysSettings(preferences: preferences, controller: hyper, resized: resized) }.formStyle(.grouped)
+        case .keys: Form { KeysSettings(preferences: preferences, controller: hyper, dictation: dictation, resized: resized) }.formStyle(.grouped)
         case .windows: WindowSettings(preferences: preferences, model: model, changed: changed, resized: resized)
         case .library: CommandSettings(preferences: preferences, catalogue: catalogue, resized: resized)
         case .voice: VoicePane(preferences: preferences, speech: model.speech, dictation: dictation,

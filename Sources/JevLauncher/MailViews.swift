@@ -65,7 +65,24 @@ struct MailBanner: View {
 
     var body: some View {
         VStack(spacing: 6) {
+            if let error = model.draftWriteError {
+                HStack {
+                    Label("Mail changes not saved. " + error, systemImage: "exclamationmark.triangle.fill")
+                        .lineLimit(3).help(error)
+                    Button("Retry") { Task { try? await model.saveCompositionAsync() } }.buttonStyle(.link)
+                }
+                .font(.callout).padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+            }
             status
+            if let first = model.notSent.first {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text(model.notSent.count == 1 ? first.reason : "\(model.notSent.count) messages need review.")
+                    Button("Show") { model.showUnsent() }.buttonStyle(.link).help("Open the message again")
+                }
+                .font(.callout).padding(.horizontal, 14).padding(.vertical, 8)
+                .background(.regularMaterial, in: Capsule())
+            }
             if let change = model.lastChange {
                 let key = Self.showsUndoKey(model.undoKeyTarget, on: .change, typing: typing)
                 HStack(spacing: 8) {
@@ -102,7 +119,10 @@ struct MailBanner: View {
             Text(banner).font(.callout).padding(.horizontal, 14).padding(.vertical, 8)
                 .background(.regularMaterial, in: Capsule())
                 .onTapGesture { model.banner = nil }
-                .task(id: banner) { try? await Task.sleep(nanoseconds: 4_000_000_000); if model.banner == banner { model.banner = nil } }
+                .task(id: banner) {
+                    do { try await Task.sleep(nanoseconds: 4_000_000_000) } catch { return }
+                    if model.banner == banner { model.banner = nil }
+                }
         } else if let note = model.draftNote {
             HStack(spacing: 8) {
                 Text(note)
@@ -115,14 +135,6 @@ struct MailBanner: View {
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
                 Text("Sending…")
-            }
-            .font(.callout).padding(.horizontal, 14).padding(.vertical, 8)
-            .background(.regularMaterial, in: Capsule())
-        } else if let first = model.notSent.first {
-            HStack(spacing: 10) {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                Text(model.notSent.count == 1 ? first.reason : "\(model.notSent.count) messages were not sent.")
-                Button("Show") { model.showUnsent() }.buttonStyle(.link).help("Open the message again")
             }
             .font(.callout).padding(.horizontal, 14).padding(.vertical, 8)
             .background(.regularMaterial, in: Capsule())

@@ -2,8 +2,8 @@ import XCTest
 import LauncherCore
 @testable import JevLauncher
 
-/// Sending from the mail views: Undo stops a send, a new draft or Send sends a waiting message at
-/// once, a failed send never loses text, and AI writing writes only into its own draft. A fake send
+/// Sending from the mail views: Undo stops a send, a new draft keeps Undo available,
+/// a failed send never loses text, and AI writing writes only into its own draft. A fake send
 /// action stands in for Apple Mail.
 @MainActor
 final class MailSendTests: XCTestCase {
@@ -83,14 +83,30 @@ final class MailSendTests: XCTestCase {
         XCTAssertFalse(model.sending)
     }
 
-    func testANewDraftSendsTheWaitingMessageAtOnce() async throws {
+    func testANewDraftKeepsUndoTimeForTheWaitingMessage() async throws {
         let model = try await rig.model(delay: 30)
         replyWith("First", in: model)
         model.send()
         model.compose(to: "ann@example.com")
-        XCTAssertNil(model.pendingSend, "Undo is no longer offered")
-        try await rig.wait { rig.outbox.all.map(\.body) == ["First"] }
+        model.draft?.body = "New text"
+        XCTAssertEqual(model.pendingSend?.body, "First")
+        model.undoSend()
+        await model.finishSends()
+        XCTAssertTrue(rig.outbox.all.isEmpty)
+        XCTAssertEqual(model.draft?.body, "New text")
+        XCTAssertEqual(model.unsent.first?.draft.body, "First")
         XCTAssertEqual(model.draft?.mode, .new)
+    }
+
+    func testAccountRemovedWhileWaitingKeepsTheReply() async throws {
+        let model = try await rig.model(delay: 30)
+        replyWith("No fallback", in: model)
+        XCTAssertNil(model.send())
+        model.senders.removeAll()
+        await model.finishSends()
+        XCTAssertTrue(rig.outbox.all.isEmpty)
+        XCTAssertEqual(model.draft?.body, "No fallback")
+        XCTAssertEqual(model.deliveries.last?.state, .failed)
     }
 
     func testSendWhileAMessageWaitsSendsTheWaitingOneFirst() async throws {
@@ -147,9 +163,10 @@ final class MailSendTests: XCTestCase {
         let model = try await rig.model(delay: 30)
         replyWith("Will fail", in: model)
         model.send()
-        // Starting a new draft sends the waiting reply now; it fails while the new one has text.
+        // Force the queued send to finish while another draft has text.
         model.compose(to: "ann@example.com")
         model.draft?.body = "Newer message"
+        await model.finishSends()
         try await rig.wait { !model.unsent.isEmpty }
         XCTAssertEqual(model.draft?.body, "Newer message")
         XCTAssertEqual(model.unsent.first?.draft.body, "Will fail")

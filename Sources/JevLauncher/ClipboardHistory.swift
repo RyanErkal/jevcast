@@ -441,6 +441,10 @@ final class ClipboardHistory: ObservableObject {
         await flush()
     }
 
+    func resumeAfterCancelledQuit() {
+        if started, isEnabled, timer == nil { startTimer() }
+    }
+
     private func rebuildKeys() {
         searchKeys = Dictionary(entries.map { ($0.id, ClipSearch.key(for: $0)) }, uniquingKeysWith: { first, _ in first })
     }

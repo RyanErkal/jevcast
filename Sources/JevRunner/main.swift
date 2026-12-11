@@ -7,6 +7,11 @@ import LauncherCore
 // `--fetch-tool <spec>` serves a staged fetch worker's one tool over stdio, then exits.
 // `--configure <file> [--check]` creates or updates paused automations from a reviewed definition file, then exits.
 
+if CommandLine.arguments.dropFirst().elementsEqual(["--observe-app-exit"]) {
+    AppExitObserver.run()
+    exit(0)
+}
+
 var root = AutomationStore.defaultRoot
 let args = CommandLine.arguments
 if let i = args.firstIndex(of: "--root"), i + 1 < args.count { root = URL(fileURLWithPath: args[i + 1], isDirectory: true) }

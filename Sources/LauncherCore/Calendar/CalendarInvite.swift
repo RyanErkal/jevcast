@@ -34,6 +34,11 @@ public struct CalendarInvite: Equatable, Sendable {
     public let attendees: [Person]
     public let sequence: Int
     public let recurring: Bool
+    /// The original instance start, retained even after an occurrence moves.
+    public var recurrenceID: Date? {
+        guard let line = echoed.compactMap(Self.property).first(where: { $0.name == "RECURRENCE-ID" }) else { return nil }
+        return Self.date(line.value, params: line.params)
+    }
     /// The event's own time zone, when the invitation names one this Mac knows.
     public let timeZone: String?
     /// The `DTSTART`, `DTEND`, `RECURRENCE-ID`, and `ORGANIZER` lines as sent, for the reply.

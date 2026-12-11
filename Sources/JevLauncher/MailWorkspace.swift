@@ -150,7 +150,8 @@ struct MailPanelList: View {
                 }
                 // With the sidebar showing, its status line says that Mail is checking; without it, a note does.
                 Button { mail.checkMail(announce: !page.showsSidebar) } label: { Image(systemName: "arrow.clockwise") }.help("Check for new mail")
-                Button { mail.compose() } label: { Image(systemName: "square.and.pencil") }.help("New message (⌘N)")
+                MailDraftPicker(model: mail).labelStyle(.iconOnly)
+                Button { mail.newDraftKeepingCurrent() } label: { Image(systemName: "square.and.pencil") }.help("New message (⌘N)")
             }
             .buttonStyle(MailIconButtonStyle())
             MailClosedNote(model: mail)

@@ -116,6 +116,8 @@ extension MailModel {
     func selectInitialSender(_ draft: inout Draft) {
         guard draft.backend == MailBackend.current.rawValue else { return }
         let accountID = draft.original.flatMap(actionBox)?.accountID
+        // Missing original mailbox: never fall through to the default account for a reply.
+        if draft.original != nil, accountID == nil { return }
         let candidates = accountID.map { id in senders.filter { $0.accountID == id } } ?? senders
         let delivered = draft.source.map { source in
             Set(["Delivered-To", "X-Original-To", "To", "Cc"].flatMap {

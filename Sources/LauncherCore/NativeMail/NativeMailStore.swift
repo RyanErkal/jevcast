@@ -79,6 +79,7 @@ public actor NativeMailStore {
         CREATE INDEX IF NOT EXISTS messages_mailbox_date_received_index ON messages(mailbox, date_received);
         CREATE INDEX IF NOT EXISTS messages_global_message_id_index ON messages(global_message_id);
         CREATE INDEX IF NOT EXISTS messages_message_id_index ON messages(message_id);
+        CREATE INDEX IF NOT EXISTS messages_conversation_index ON messages(conversation_id, date_received);
         CREATE TABLE IF NOT EXISTS message_tombstones (
             mailbox INTEGER NOT NULL,
             remote_uid INTEGER NOT NULL,
@@ -98,6 +99,13 @@ public actor NativeMailStore {
         CREATE TABLE IF NOT EXISTS message_body_text (
             message_rowid INTEGER PRIMARY KEY,
             text TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS message_search_details (
+            message_rowid INTEGER PRIMARY KEY, terms TEXT NOT NULL, invitation_uid TEXT,
+            invitation_start REAL, organizer TEXT, sequence INTEGER, method TEXT);
+        CREATE INDEX IF NOT EXISTS invitation_lookup ON message_search_details(invitation_uid, invitation_start)
+            WHERE invitation_uid IS NOT NULL;
+        CREATE TRIGGER IF NOT EXISTS message_search_cleanup AFTER DELETE ON message_body_text
+            BEGIN DELETE FROM message_search_details WHERE message_rowid = old.message_rowid; END;
         CREATE TRIGGER IF NOT EXISTS message_body_text_cleanup AFTER DELETE ON messages
             BEGIN DELETE FROM message_body_text WHERE message_rowid = old.ROWID; END;
         CREATE TABLE IF NOT EXISTS offline_policies (

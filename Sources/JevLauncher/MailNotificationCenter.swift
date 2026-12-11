@@ -19,7 +19,7 @@ final class MailNotificationCenter: ObservableObject {
     private let defaults: UserDefaults?
     private let showOnNotch: @MainActor (NotchAlert) -> Void
     private let openMessage: (String) -> Void
-    private var messagesByID: [String: MailNotificationMessage] = [:]
+    private var displayed: [String] = []
 
     init(ledgerURL: URL = MailNotificationLedger.defaultURL,
          defaults: UserDefaults? = .standard,
@@ -54,6 +54,13 @@ final class MailNotificationCenter: ObservableObject {
         var next = settings; next.privatePreviews = privatePreviews; saveSettings(next)
     }
 
+    func setUnreadOnly(_ account: String, enabled: Bool) {
+        var next = settings, ids = settings.unreadOnlyAccounts ?? []
+        if enabled { ids.insert(account) } else { ids.remove(account) }
+        next.unreadOnlyAccounts = ids
+        saveSettings(next)
+    }
+
     func setQuietHours(startMinute: Int?, endMinute: Int?) {
         var next = settings; next.quietStartMinute = startMinute; next.quietEndMinute = endMinute
         guard next.validates() else { return }
@@ -62,22 +69,24 @@ final class MailNotificationCenter: ObservableObject {
 
     /// Root calls this after a sync batch. `initialLoad` must be true for the first or history batch
     /// of an account so old mail becomes a durable baseline instead of a notification flood.
-    func observe(_ messages: [MailNotificationMessage], initialLoad: Bool = false,
+    func observe(_ messages: [MailNotificationMessage], initialLoad: Bool = false, accounts: Set<String> = [],
                  now: Date = Date(), calendar: Calendar = .current) {
-        guard !messages.isEmpty else { return }
         if initialLoad {
             var persisted = true
-            Dictionary(grouping: messages, by: \.accountID).forEach { account, batch in
-                persisted = ledger.establishBaseline(accountID: account, messages: batch, at: now) && persisted
+            let batches = Dictionary(grouping: messages, by: \.accountID)
+            // An empty Inbox still needs a baseline. Otherwise the very first arrival is suppressed.
+            for account in accounts.union(batches.keys) where !account.isEmpty {
+                persisted = ledger.establishBaseline(accountID: account, messages: batches[account] ?? [], at: now) && persisted
             }
             if persisted { lastSuppression = .initialHistory }
             else { lastSuppression = .persistenceFailure; persistenceError = ledger.persistenceError ?? ledger.loadError }
             return
         }
         for message in messages {
-            messagesByID[message.id] = message
             switch ledger.decide(message, settings: settings, now: now, calendar: calendar) {
             case .deliver(let notice):
+                displayed.append(notice.id)
+                if displayed.count > 128 { displayed.removeFirst() }
                 lastNotice = notice
                 var alert = NotchAlert(id: Self.alertPrefix + notice.id, kind: .info, symbol: "envelope.badge",
                                        title: notice.title, message: notice.message,
@@ -99,7 +108,7 @@ final class MailNotificationCenter: ObservableObject {
         if action == NotchAlert.dismissAction { return true }
         guard action.hasPrefix(Self.openActionPrefix) else { return false }
         let id = String(action.dropFirst(Self.openActionPrefix.count))
-        guard messagesByID[id] != nil else { return false }
+        guard alert.id == Self.alertPrefix + id, displayed.contains(id) else { return false }
         openMessage(id)
         return true
     }

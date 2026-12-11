@@ -29,6 +29,7 @@ public actor MailAccountSync {
     let signal = MailSyncSignal()
     private var loop: Task<Void, Never>?
     private var idler: Task<Void, Never>?
+    var replayingOfflineActions = false
     var mailboxes: [NativeMailStore.Mailbox] = []
     private var listedAt: Date?
     private var countedAt: Date?
@@ -77,8 +78,10 @@ public actor MailAccountSync {
     /// After sleep or a network change: new connections, a new IDLE, and a full check now.
     public func wake() async {
         guard loop != nil else { return }
+        if case .failed(_, signIn: true) = state { return }
         idler?.cancel()
         idler = nil
+        await idleClient.drop()
         await syncClient.drop()
         await actionClient.drop()
         await signal.post(.everything)
@@ -103,13 +106,17 @@ public actor MailAccountSync {
     private func run() async {
         var request = MailSyncRequest.everything
         var failures = 0
+        var nextFullCheck = Date()
         while !Task.isCancelled {
+            if Date() >= nextFullCheck { request.all = true }
             switch await pass(request) {
             case .done(let more):
                 failures = 0
+                if request.all { nextFullCheck = Date().addingTimeInterval(policy.periodic) }
                 // Read-ahead bodies come in short steps; new mail from IDLE still comes first.
-                if more { request = await signal.wait(timeout: 0.5) ?? MailSyncRequest() }
-                else { request = await signal.wait(timeout: policy.periodic) ?? .everything }
+                // Frequent Inbox checks must not postpone checking other folders indefinitely.
+                let wait = max(0.01, nextFullCheck.timeIntervalSinceNow)
+                request = await signal.wait(timeout: more ? min(0.5, wait) : wait) ?? MailSyncRequest()
             case .signIn:
                 idler?.cancel(); idler = nil
                 await idleClient.drop()
@@ -118,7 +125,9 @@ public actor MailAccountSync {
                 failures += 1
                 request = await signal.wait(timeout: min(600, 10 * pow(2, Double(min(failures, 6))))) ?? .everything
             case .cancelled:
-                return
+                guard !Task.isCancelled else { return }
+                // A cancelled transport (for example, a network change) is not a stopped sync.
+                request = await signal.wait(timeout: 2) ?? .everything
             }
         }
     }
@@ -149,6 +158,7 @@ public actor MailAccountSync {
             let more = try await prefetchBodies()
             let offlineMore = try await runOfflineWork()
             await replayOfflineActions()
+            await announce()
             if case .ready = state, !visible {} else { setState(.ready(Date())) }
             return .done(more: more || offlineMore)
         } catch is CancellationError {
@@ -462,7 +472,7 @@ public actor MailAccountSync {
         var uncached: [(rowID: Int64, uid: UInt32)] = []
         for row in rows {
             if indexText, let raw = try await store.storedBody(row.rowID), let message = MIMEMessage.parse(raw) {
-                try await store.saveIndexedBodyText(row.rowID, text: message.readableText)
+                try await store.saveIndexedBodyText(row.rowID, text: message.readableText, message: message)
             } else { uncached.append(row) }
         }
         let rows = uncached
@@ -475,7 +485,9 @@ public actor MailAccountSync {
             for data in fetched {
                 guard let uid = data.uid, let rowID = rowFor[uid], let raw = data.message else { continue }
                 if storeRaw { try await store.saveBody(rowID, raw: raw, indexText: indexText) }
-                else if let text = MIMEMessage.parse(raw)?.readableText { try await store.saveIndexedBodyText(rowID, text: text) }
+                else if let message = MIMEMessage.parse(raw) {
+                    try await store.saveIndexedBodyText(rowID, text: message.readableText, message: message)
+                }
             }
         }
         await announce()
@@ -497,7 +509,9 @@ public actor MailAccountSync {
                 failures = 0
                 if outcome == .changed { await signal.post(.inboxOnly) }
             } catch is CancellationError {
-                return
+                guard !Task.isCancelled else { return }
+                try? await Task.sleep(for: .seconds(2))
+                await signal.post(.inboxOnly)
             } catch MailError.idleUnsupported {
                 try? await Task.sleep(nanoseconds: UInt64(policy.poll * 1_000_000_000))
                 await signal.post(.inboxOnly)

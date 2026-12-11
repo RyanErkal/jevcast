@@ -30,7 +30,7 @@ final class DictationControllerTests: XCTestCase {
             capture: capture, overlay: overlay, muteSpeakers: false,
             startDelay: startDelay, finishTimeout: finishTimeout,
             insertText: insertText, frontmostApp: frontApp,
-            isTrusted: { true }, micAuthorization: { .authorized }, requestMicAccess: { $0(true) }
+            isTrusted: { true }, micAuthorization: { .authorized }, requestMicAccess: { $0(true) }, defaults: defaults
         )
         return (controller, preferences, capture, overlay, {
             defaults.removePersistentDomain(forName: suite)
@@ -228,6 +228,132 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertEqual(outputs, [.start, .cancel])
     }
 
+    @MainActor private func waitForMicrophone(_ controller: DictationController) async throws {
+        let until = Date().addingTimeInterval(2)
+        while controller.recording?.session == nil, Date() < until { await Task.yield() }
+        _ = try XCTUnwrap(controller.recording?.session)
+    }
+
+    @MainActor func testOneThousandConsecutiveCapturesWithFakeAudioAndNoClipboard() async throws {
+        let engine = FakeDictationEngine(result: .success("hello"))
+        var count = 0
+        let (controller, preferences, capture, _, cleanup) = makeHarness(engine: engine, startDelay: 0, insertText: { text in
+            if text == "Hello" { count += 1 }
+            return .pasted
+        })
+        defer { cleanup() }
+        preferences.dictationRetention = .none
+        for _ in 0..<1000 {
+            controller.handle(.start)
+            try await waitForMicrophone(controller)
+            controller.handle(.finish(duration: 1))
+            await controller.lastDelivery?.value
+        }
+        XCTAssertEqual(capture.startCount, 1000)
+        XCTAssertEqual(count, 1000)
+        XCTAssertFalse(controller.finishing)
+        XCTAssertTrue(controller.store.all().isEmpty)
+    }
+
+    @MainActor func testConsecutiveHoldsDoNotDropOrReorderResults() async throws {
+        var pasted = [String]()
+        let (controller, _, capture, overlay, cleanup) = makeHarness(engine: OutOfOrderEngine(), startDelay: 0,
+            insertText: { pasted.append($0); return .pasted })
+        defer { cleanup() }
+        controller.handle(.start)
+        try await waitForMicrophone(controller)
+        controller.handle(.finish(duration: 1))
+        controller.handle(.start)
+        try await waitForMicrophone(controller)
+        XCTAssertEqual(capture.startCount, 2)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertTrue(pasted.isEmpty, "Never post a paste while the next modifier is down.")
+        XCTAssertEqual(overlay.shown.last, .recording)
+        controller.handle(.finish(duration: 1))
+        await controller.lastDelivery?.value
+        XCTAssertEqual(pasted, ["First", "Second"])
+        XCTAssertEqual(controller.store.all().map(\.text), ["Second", "First"])
+        XCTAssertFalse(controller.finishing)
+    }
+
+    @MainActor func testNonCooperativeTaskCannotHoldUpTheDeadlineOrPasteLate() async throws {
+        var pasted = [String]()
+        let (controller, _, _, overlay, cleanup) = makeHarness(engine: OutOfOrderEngine(delay: 0.8), startDelay: 0,
+            finishTimeout: 0.05, insertText: { pasted.append($0); return .pasted })
+        defer { cleanup() }
+        let start = Date()
+        controller.handle(.start)
+        try await waitForMicrophone(controller)
+        controller.handle(.finish(duration: 1))
+        await controller.lastDelivery?.value
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.6)
+        XCTAssertEqual(overlay.shown.last, .error("Transcription timed out."))
+        controller.handle(.start)
+        try await waitForMicrophone(controller)
+        controller.handle(.finish(duration: 1))
+        await controller.lastDelivery?.value
+        try await Task.sleep(nanoseconds: 850_000_000)
+        XCTAssertEqual(pasted, ["Second"])
+        XCTAssertFalse(controller.finishing)
+    }
+
+    @MainActor func testReleaseWhileStartingDoesNotFailSilently() {
+        let (controller, _, _, overlay, cleanup) = makeHarness(engine: FakeDictationEngine(), startDelay: 3)
+        defer { cleanup() }
+        controller.handle(.start)
+        controller.handle(.finish(duration: 0.3))
+        XCTAssertEqual(overlay.shown.last, .error("Released before the microphone was ready."))
+    }
+
+    @MainActor func testToggleOnRightOptionIgnoresChordsAndCancelsOnEscape() {
+        var outputs = [DictationHold.Output]()
+        let hotkey = DictationHotkey(isAppActive: { true }, isSecureInput: { false }, key: .option, mode: .toggle) { outputs.append($0) }
+        func tap(_ time: TimeInterval, chord: Bool = false) {
+            hotkey.handleEvent(type: .flagsChanged, keyCode: 61, modifierFlags: .init(rawValue: 0x40), timestamp: time)
+            if chord { hotkey.handleEvent(type: .keyDown, keyCode: 0, modifierFlags: [.option], timestamp: time) }
+            hotkey.handleEvent(type: .flagsChanged, keyCode: 61, modifierFlags: [], timestamp: time + 0.125)
+        }
+        tap(1, chord: true)
+        tap(2)
+        tap(5)
+        tap(6)
+        hotkey.handleEvent(type: .keyDown, keyCode: 53, modifierFlags: [], timestamp: 8)
+        XCTAssertEqual(outputs, [.start, .finish(duration: 3), .start, .cancel])
+    }
+
+    @MainActor func testRouteChangeRestartsOnlyTheActiveHold() async throws {
+        let (controller, _, capture, _, cleanup) = makeHarness(engine: StreamReadingEngine(), startDelay: 0)
+        defer { cleanup() }
+        controller.handle(.start)
+        try await waitForMicrophone(controller)
+        capture.failStream(with: AudioCapture.Failure.routeChanged)
+        let until = Date().addingTimeInterval(2)
+        while capture.startCount < 2, Date() < until { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(capture.startCount, 2)
+        controller.handle(.cancel)
+        XCTAssertNil(controller.recording)
+    }
+
+    @MainActor func testNativeInsertionRespectsEditorSelectionAndReadOnlyState() {
+        let editor = NSTextView(frame: .zero)
+        editor.string = "Meet on Tuesday."
+        editor.setSelectedRange(NSRange(location: 8, length: 7))
+        XCTAssertEqual(DictationDestination.insertLocally("next\nFriday", in: editor, singleLine: true), .pasted)
+        XCTAssertEqual(editor.string, "Meet on next Friday.")
+        editor.isEditable = false
+        XCTAssertEqual(DictationDestination.insertLocally("rejected", in: editor, singleLine: false), .failed)
+        XCTAssertEqual(editor.string, "Meet on next Friday.")
+    }
+
+    func testConverterRefusesMidStreamFormatChangeBeforeCallingAVFoundation() throws {
+        let source = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        let changed = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let converter = try PCMConverter(from: source, to: source)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: changed, frameCapacity: 480))
+        buffer.frameLength = 480
+        XCTAssertThrowsError(try converter.convert(buffer)) { XCTAssertTrue($0 is AudioCapture.Failure) }
+    }
+
     func testPCMConverterResamplesStereoFloatToMonoInt16() throws {
         guard #available(macOS 26, *) else { return }
         let source = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
@@ -238,6 +364,25 @@ final class DictationControllerTests: XCTestCase {
         let converted = try XCTUnwrap(converter.convert(buffer))
         XCTAssertEqual(converted.format, target)
         XCTAssertGreaterThan(converted.frameLength, 0)
+    }
+}
+
+/// The first finalization ignores cancellation. Later calls complete immediately.
+private actor OutOfOrderEngine: DictationEngine {
+    nonisolated let name = "slow"
+    private let delay: TimeInterval
+    private var calls = 0
+    init(delay: TimeInterval = 0.1) { self.delay = delay }
+    func prepare(status: @escaping @MainActor (String) -> Void) async throws {}
+    func transcribe(_ audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat,
+                    status: @escaping @MainActor (String) -> Void) async throws -> String {
+        calls += 1
+        let first = calls == 1
+        for try await _ in audio {}
+        if !first { return "second" }
+        return await withCheckedContinuation { result in
+            DispatchQueue.global().asyncAfter(deadline: .now() + delay) { result.resume(returning: "first") }
+        }
     }
 }
 

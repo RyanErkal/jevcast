@@ -42,6 +42,7 @@ final class ScheduledBriefsPageSource: ThingSource {
 enum LauncherPages {
     struct Links {
         var mail: (() -> MailModel)?
+        var openInvitation: ((CalendarInvitationReference) -> Void)?
         var runWindow: ((ScheduledBriefRun) -> Void)?
         /// The running shell, or a new one. Nil when libghostty cannot start.
         var terminal: (() -> TerminalView?)?
@@ -58,12 +59,7 @@ enum LauncherPages {
                                   emptyText: "Nothing in the next seven days.",
                                   popOut: snapshot ? nil : { [weak model] in model?.onClose?(false); CalendarSource.openApp("com.apple.iCal") })
             return CalendarPage(list: list, readsEvents: !snapshot, hideLauncher: { [weak model] in model?.onClose?(false) },
-                                openMail: snapshot ? nil : { [weak model] text in
-                                    // The invitation is a message. Mail opens on the inbox with the event's title as its search.
-                                    model?.closeAllViews(); model?.showView(.mail)
-                                    (model?.page as? MailPage)?.showInbox()
-                                    model?.filterView(text)
-                                })
+                                openMail: snapshot ? nil : links.openInvitation)
         case .tasks:
             let center = model.scheduledBriefs
             let openRun = links.runWindow ?? { _ in }

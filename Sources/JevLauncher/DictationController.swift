@@ -2,9 +2,10 @@ import AppKit
 import AVFoundation
 import Combine
 import LauncherCore
+import Speech
 
-/// Hold Right Command to dictate into the front app. Audio stays in memory on this Mac;
-/// only the text is kept, and only as long as the retention setting allows.
+/// A capture owns only the microphone. Releasing it hands an immutable destination and a
+/// transcription task to the delivery queue. A slow finish never owns the next capture.
 @MainActor
 final class DictationController: ObservableObject {
     struct TargetApp: Equatable {
@@ -14,43 +15,67 @@ final class DictationController: ObservableObject {
 
     nonisolated static let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent(AppIdentity.name + "/Dictation", isDirectory: true)
-    nonisolated static let defaultFinishTimeout: TimeInterval = 30
-
+    nonisolated static let defaultFinishTimeout: TimeInterval = 12
+    private static let settingsKey = "dictationOptions"
     let store: TranscriptStore
     @Published private(set) var preparing: String?
-    private let preferences: Preferences
-    private let model: LauncherModel
+    @Published var options: DictationOptions {
+        didSet {
+            if let data = try? JSONEncoder().encode(options) { defaults.set(data, forKey: Self.settingsKey) }
+            guard preferences.dictationEnabled else { return }
+            hotkey.start(key: options.key, mode: options.mode)
+            if options.language != oldValue.language { prepareModel() }
+        }
+    }
+
+    let preferences: Preferences
+    let model: LauncherModel
+    private let defaults: UserDefaults
     private let engine: DictationEngine?
     private let capture: AudioCapturing
-    private let overlay: DictationOverlaying
+    let overlay: DictationOverlaying
     private let speakers: SpeakerGuard?
     private let startDelay: TimeInterval
-    private let finishTimeout: TimeInterval
-    private let insertText: (String) -> TextInserter.Outcome
-    private let frontmostApp: () -> TargetApp?
+    let finishTimeout: TimeInterval
+    let insertText: (String) -> TextInserter.Outcome
+    let frontmostApp: () -> TargetApp?
+    private let simulated: Bool
     private let isTrusted: () -> Bool
     private let micAuthorization: () -> AVAuthorizationStatus
     private let requestMicAccess: (@escaping @Sendable (Bool) -> Void) -> Void
     private lazy var hotkey = DictationHotkey { [weak self] in self?.handle($0) }
-    private var holdGeneration: UInt64 = 0
-    private var startTask: Task<Void, Never>?
-    private var session: Task<String, Error>?
-    private var finishTask: Task<Void, Never>?
-    private var prepareTask: Task<Void, Never>?
-    private var target: TargetApp?
-    /// A transcript is being made or pasted.
-    private(set) var finishing = false
-    /// Why a hold did not record. Shown on release, so a chord such as ⌘C shows nothing.
-    private var refusal: String?
     private var observers: Set<AnyCancellable> = []
-    /// Dictation waits while the launcher is open, because the launcher may be listening.
-    var canStart: () -> Bool = { true }
+    private var startTask: Task<Void, Never>?
+    private var watchdog: Task<Void, Never>?
+    private var prepareTask: Task<Void, Never>?
+    private var refusal: String?
+    private(set) var recording: Recording?
+
+    /// These tasks own no capture resources. They expire independently and deliver in release order.
+    var deliveries: [UUID: Task<Void, Never>] = [:]
+    var lastDelivery: Task<Void, Never>?
+    var lastPaste: TimeInterval = 0
+    var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+    var notices: [DeliveryNotice] = []
+    var finishing: Bool { !deliveries.isEmpty }
+
+    @MainActor final class Recording {
+        let destination: DictationDestination
+        let options: DictationOptions
+        var session: Task<String, Error>?
+        var partial = ""
+        var prefix = ""
+        var retries = 0
+        init(_ destination: DictationDestination, options: DictationOptions) {
+            self.destination = destination
+            self.options = options
+        }
+        var recovered: String { (prefix + partial).trimmingCharacters(in: .whitespacesAndNewlines) }
+    }
 
     init(preferences: Preferences, model: LauncherModel, folder: URL = DictationController.folder,
-         engine: DictationEngine? = DictationEngines.make(),
-         capture: AudioCapturing = AudioCapture(),
-         overlay: DictationOverlaying? = nil,
-         muteSpeakers: Bool = true,
+         engine: DictationEngine? = DictationEngines.make(), capture: AudioCapturing = AudioCapture(),
+         overlay: DictationOverlaying? = nil, muteSpeakers: Bool = true,
          startDelay: TimeInterval = DictationHold.minimumHold,
          finishTimeout: TimeInterval = DictationController.defaultFinishTimeout,
          insertText: (@MainActor (String) -> TextInserter.Outcome)? = nil,
@@ -61,7 +86,7 @@ final class DictationController: ObservableObject {
          micAuthorization: @escaping () -> AVAuthorizationStatus = { AVCaptureDevice.authorizationStatus(for: .audio) },
          requestMicAccess: @escaping (@escaping @Sendable (Bool) -> Void) -> Void = {
              AVCaptureDevice.requestAccess(for: .audio, completionHandler: $0)
-         }) {
+         }, defaults: UserDefaults = .standard) {
         self.preferences = preferences; self.model = model; self.engine = engine
         self.capture = capture
         self.overlay = overlay ?? DictationOverlay()
@@ -69,53 +94,77 @@ final class DictationController: ObservableObject {
         self.startDelay = startDelay
         self.finishTimeout = finishTimeout
         self.insertText = insertText ?? { TextInserter.insert($0) }
+        self.simulated = insertText != nil
         self.frontmostApp = frontmostApp
-        self.isTrusted = isTrusted ?? { NSApp.isActive || AXIsProcessTrusted() }
+        self.isTrusted = isTrusted ?? { AXIsProcessTrusted() }
         self.micAuthorization = micAuthorization
         self.requestMicAccess = requestMicAccess
+        self.defaults = defaults
+        let stored = UISnapshots.directory == nil ? defaults.data(forKey: Self.settingsKey) : nil
+        options = stored.flatMap { try? JSONDecoder().decode(DictationOptions.self, from: $0) } ?? .init()
         store = TranscriptStore(folder: folder)
     }
 
-    /// Follows the Settings switch and the retention choice.
     func start() {
         store.prune(preferences.dictationRetention)
         preferences.$dictationEnabled.removeDuplicates().sink { [weak self] enabled in
             Task { @MainActor in self?.setActive(enabled) }
         }.store(in: &observers)
         preferences.$dictationRetention.dropFirst().sink { [weak self] retention in self?.store.prune(retention) }.store(in: &observers)
+        let events = NSWorkspace.shared.notificationCenter
+        events.publisher(for: NSWorkspace.willSleepNotification)
+            .merge(with: events.publisher(for: NSWorkspace.sessionDidResignActiveNotification)).sink { [weak self] _ in
+            Task { @MainActor in self?.setActive(false) }
+        }.store(in: &observers)
+        events.publisher(for: NSWorkspace.didWakeNotification)
+            .merge(with: events.publisher(for: NSWorkspace.sessionDidBecomeActiveNotification)).sink { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.setActive(self.preferences.dictationEnabled)
+            }
+        }.store(in: &observers)
     }
 
     func setActive(_ enabled: Bool) {
         guard enabled, engine != nil else {
             hotkey.stop()
-            holdGeneration &+= 1
-            refusal = nil
-            startTask?.cancel(); startTask = nil
-            speakers?.release()
-            capture.stop()
-            session?.cancel(); session = nil
-            finishTask?.cancel(); finishTask = nil
+            cancel()
+            for work in deliveries.values { work.cancel() }
+            deliveries.removeAll()
+            notices.removeAll()
+            lastDelivery = nil
             prepareTask?.cancel(); prepareTask = nil
-            finishing = false
+            preparing = nil
             overlay.hide()
             return
         }
-        hotkey.start()
+        hotkey.start(key: options.key, mode: options.mode)
         prepareModel()
     }
 
-    /// Downloads the language model ahead of the first dictation.
+    private func configuredEngine(for current: Recording? = nil) -> DictationEngine? {
+        if #available(macOS 26, *), engine is AppleSpeechEngine {
+            return AppleSpeechEngine(settings: current?.options ?? options) { [weak self, weak current] text, level in
+                guard let self, let current else { return }
+                if let text { current.partial = text }
+                guard self.recording === current else { return }
+                self.overlay.preview(current.options.showPreview ? text : nil, level: level)
+            }
+        }
+        return engine
+    }
+
     func prepareModel() {
-        guard let engine else { return }
+        guard let engine = configuredEngine() else { return }
         prepareTask?.cancel()
         prepareTask = Task { @MainActor [weak self] in
             do {
-                try await engine.prepare { self?.preparing = $0 }
+                try await engine.prepare { if !Task.isCancelled { self?.preparing = $0 } }
                 guard !Task.isCancelled else { return }
                 self?.preparing = nil
             } catch is CancellationError {
             } catch {
-                self?.preparing = error.localizedDescription
+                if !Task.isCancelled { self?.preparing = error.localizedDescription }
             }
         }
     }
@@ -134,168 +183,130 @@ final class DictationController: ObservableObject {
     }
 
     private func begin() {
-        // One dictation at a time, so a new hold cannot restore the clipboard or pill of the last one.
-        guard let engine, canStart(), !finishing else { return }
-        // Without Accessibility, keys in other apps are not seen, so a chord such as ⌘C would look like a hold.
-        guard isTrusted() else { refusal = "Allow Accessibility in Settings › Voice."; return }
-        switch micAuthorization() {
-        case .authorized, .notDetermined: break
-        default:
-            refusal = "Allow the microphone in Settings › Voice."
-            return
+        if recording != nil { cancel() }
+        refusal = nil
+        guard deliveries.count < 4 else { refuse("Four dictations are finishing. Try again shortly."); return }
+        guard let destination = DictationDestination(app: frontmostApp(), simulated: simulated) else {
+            refuse("Choose an editable text field to dictate."); return
         }
-        holdGeneration &+= 1
-        let generation = holdGeneration
-        target = frontmostApp()
-        startTask?.cancel()
-        // Wait past `minimumHold` before opening the mic or showing the pill, so shortcuts such as ⌘C
-        // never flash the pill, switch Bluetooth headsets to HFP, or spin up SpeechAnalyzer.
-        startTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            if self.startDelay > 0 {
-                try? await Task.sleep(nanoseconds: UInt64(self.startDelay * 1_000_000_000))
-            }
-            guard !Task.isCancelled, self.holdGeneration == generation, self.canStart(), !self.finishing else { return }
+        guard destination.isLocal || isTrusted() else { refuse("Allow Accessibility in Settings › Voice."); return }
+        guard engine != nil else { refuse("On-device dictation is unavailable."); return }
+        let current = Recording(destination, options: options)
+        recording = current
+        startCapture(current, delay: options.mode == .toggle ? 0 : startDelay)
+    }
+
+    /// Shortcuts never request permission or start the microphone. Toggle mode has already
+    /// verified a solitary tap by the time it reaches this point.
+    private func startCapture(_ current: Recording, delay: TimeInterval) {
+        startTask = Task { @MainActor [weak self, current] in
+            if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+            guard let self, self.recording === current, !Task.isCancelled else { return }
             switch self.micAuthorization() {
             case .authorized: break
             case .notDetermined:
                 self.requestMicAccess { _ in }
+                self.failed(current, message: "Allow the microphone, then dictate again.")
                 return
             default:
-                self.refusal = "Allow the microphone in Settings › Voice."
+                self.failed(current, message: "Allow the microphone in Settings › Voice.")
                 return
+            }
+            let timing = PerformanceTrace.start("DictationStart")
+            defer { PerformanceTrace.end("DictationStart", timing) }
+            if current.destination.isLocal { self.model.pauseListening() }
+            if current.retries == 0 { current.destination.identifyField() }
+            self.overlay.show(.status(current.retries == 0 ? "Starting microphone…" : "Reconnecting microphone…"))
+            self.watchdog = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard !Task.isCancelled, let self, self.recording === current else { return }
+                self.failed(current, message: "The microphone did not start. Try again.")
             }
             do {
                 let (audio, format) = try await self.capture.start()
-                guard !Task.isCancelled, self.holdGeneration == generation, self.canStart(), !self.finishing else {
-                    self.capture.stop()
-                    return
-                }
+                guard !Task.isCancelled, self.recording === current, let engine = self.configuredEngine(for: current) else { return }
+                self.watchdog?.cancel(); self.watchdog = nil
                 self.speakers?.engage()
-                self.session = Task { [weak self] in
-                    try await engine.transcribe(audio, format: format) { status in
-                        guard let self, self.holdGeneration == generation || self.finishing else { return }
-                        self.overlay.show(.status(status))
-                    }
-                }
                 self.overlay.show(.recording)
                 self.startTask = nil
-            } catch is CancellationError {
-                return
+                current.session = Task { @MainActor [weak self, weak current] in
+                    do {
+                        return try await engine.transcribe(audio, format: format) { [weak self, weak current] status in
+                            guard let current, self?.recording === current else { return }
+                            self?.overlay.show(.status(status))
+                        }
+                    } catch {
+                        if let self, let current, self.recording === current, !Task.isCancelled {
+                            self.interrupted(current, error: error)
+                        }
+                        throw error
+                    }
+                }
             } catch {
-                guard self.holdGeneration == generation else { return }
-                self.refusal = error.localizedDescription
+                guard !Task.isCancelled, self.recording === current else { return }
+                self.failed(current, message: error.localizedDescription)
             }
         }
+    }
+
+    private func interrupted(_ current: Recording, error: Error) {
+        if error is AudioCapture.Failure, current.retries < 2 {
+            current.retries += 1
+            capture.stop()
+            if !current.partial.isEmpty { current.prefix += current.partial + " "; current.partial = "" }
+            current.session = nil
+            speakers?.release()
+            overlay.show(.status("Reconnecting microphone…"))
+            startCapture(current, delay: 0.25)
+        } else {
+            failed(current, message: error.localizedDescription)
+        }
+    }
+
+    /// A shortcut should never flash an error for a permission it did not need.
+    private func refuse(_ message: String) {
+        if options.mode == .toggle { hotkey.reset(); overlay.show(.error(message)) }
+        else { refusal = message }
+    }
+
+    private func failed(_ current: Recording, message: String) {
+        cancel()
+        hotkey.reset()
+        if current.recovered.isEmpty { overlay.show(.error(message)) }
+        else { overlay.offerCopy(current.recovered, message: message + " Copy partial text.") }
+    }
+
+    private func releaseCapture() {
+        startTask?.cancel(); startTask = nil
+        watchdog?.cancel(); watchdog = nil
+        speakers?.release()
+        capture.stop()
+        recording = nil
+        let waiters = releaseWaiters
+        releaseWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
     }
 
     private func cancel() {
-        holdGeneration &+= 1
         refusal = nil
-        startTask?.cancel()
-        startTask = nil
-        speakers?.release()
-        // Nothing records, so the pill of a dictation still transcribing stays.
-        let hadSession = session != nil
-        capture.stop()
-        session?.cancel()
-        session = nil
-        if hadSession { overlay.hide() }
+        guard let current = recording else { return }
+        current.session?.cancel()
+        let visible = current.session != nil || watchdog != nil || current.retries > 0
+        releaseCapture()
+        if !finishing, !notices.isEmpty { presentDeliveryNotices() }
+        else if visible { overlay.hide() }
     }
 
     private func finish(duration: TimeInterval) {
-        holdGeneration &+= 1
-        startTask?.cancel()
-        startTask = nil
-        speakers?.release()
-        capture.stop()
-        if let refusal {
-            self.refusal = nil
-            overlay.show(.error(refusal))
+        if let refusal { self.refusal = nil; overlay.show(.error(refusal)); return }
+        guard let current = recording else { return }
+        releaseCapture()
+        guard let session = current.session, let engine else {
+            if current.recovered.isEmpty { overlay.show(.error("Released before the microphone was ready.")) }
+            else { overlay.offerCopy(current.recovered, message: "Recording interrupted. Copy partial text.") }
             return
         }
-        guard let session, let engine else { return }
-        self.session = nil
-        // The launcher opened during the hold, such as with ⌘Space: a shortcut, not dictation.
-        guard canStart() else { session.cancel(); overlay.hide(); return }
-        finishing = true
         overlay.show(.transcribing)
-        let target = self.target
-        let timeout = self.finishTimeout
-        finishTask?.cancel()
-        finishTask = Task { @MainActor [weak self] in
-            defer {
-                self?.finishing = false
-                self?.finishTask = nil
-            }
-            guard let self else { return }
-            do {
-                let raw = try await Self.awaitWithTimeout(session, seconds: timeout)
-                // Another app came forward, as after ⌘Tab, whose Tab key the monitors do not see.
-                // Checked before AI clean-up and again before the paste, so text never goes to the wrong app.
-                guard self.isFront(target) else {
-                    self.notPasted(raw, duration: duration, target: target?.bundleID, engineName: engine.name)
-                    return
-                }
-                let cleaned = await self.model.cleanDictation(raw)
-                guard !cleaned.text.isEmpty else { self.overlay.show(.message("No speech heard.")); return }
-                let engineName = engine.name + (cleaned.usedAIWriting ? AIWritingStorageKeys.transcriptEngineSuffix : "")
-                guard self.isFront(target) else {
-                    self.notPasted(cleaned.text, duration: duration, target: target?.bundleID, engineName: engineName)
-                    return
-                }
-                switch self.insertText(cleaned.text) {
-                case .pasted: self.overlay.hide()
-                case .onClipboard: self.overlay.show(.message("Copied. Allow Accessibility to paste."))
-                }
-                self.saveTranscript(cleaned.text, duration: duration, target: target?.bundleID, engineName: engineName)
-            } catch is CancellationError {
-                self.overlay.hide()
-            } catch {
-                self.overlay.show(.error(error.localizedDescription))
-            }
-        }
-    }
-
-    private static func awaitWithTimeout(_ session: Task<String, Error>, seconds: TimeInterval) async throws -> String {
-        try await withTaskCancellationHandler {
-            try await withThrowingTaskGroup(of: String.self) { group in
-                group.addTask { try await session.value }
-                group.addTask {
-                    try await Task.sleep(nanoseconds: UInt64(max(seconds, 0.05) * 1_000_000_000))
-                    session.cancel()
-                    throw LauncherError("Transcription timed out.")
-                }
-                defer { group.cancelAll() }
-                guard let first = try await group.next() else { throw CancellationError() }
-                return first
-            }
-        } onCancel: {
-            session.cancel()
-        }
-    }
-
-    private func isFront(_ target: TargetApp?) -> Bool {
-        guard canStart(), let target, let front = frontmostApp() else { return false }
-        return front.pid == target.pid
-    }
-
-    private func saveTranscript(_ text: String, duration: TimeInterval, target: String?, engineName: String) {
-        let entry = Transcript(text: text, date: Date(), duration: duration, target: target, engine: engineName)
-        try? store.append(entry, retention: preferences.dictationRetention)
-        store.prune(preferences.dictationRetention)
-    }
-
-    /// Refuses to paste into a different app, but keeps non-empty speech in Dictation History
-    /// (when retention allows) so switching apps during transcription does not lose a long dictation.
-    private func notPasted(_ text: String, duration: TimeInterval, target: String?, engineName: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { overlay.hide(); return }
-        if preferences.dictationRetention != .none {
-            saveTranscript(trimmed, duration: duration, target: target, engineName: engineName)
-            overlay.show(.message("Not pasted: app changed. Saved to dictation history."))
-        } else {
-            overlay.show(.message("Not pasted: the app in front changed."))
-        }
+        enqueue(current, session: session, duration: duration, engineName: engine.name)
     }
 }

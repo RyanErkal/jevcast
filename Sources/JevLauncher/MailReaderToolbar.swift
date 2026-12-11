@@ -66,6 +66,7 @@ struct MailReaderToolbar: View {
     @Binding var fitsWidth: Bool
     @Binding var prefersPlain: Bool
     @State private var exporting = false
+    @State private var related: MailSummary?
 
     var body: some View {
         let items = model.readerToolbarItems(features: features, canExpand: expanded != nil)
@@ -78,6 +79,7 @@ struct MailReaderToolbar: View {
         }
         .buttonStyle(MailIconButtonStyle()).font(.system(size: 14))
         .padding(.horizontal, 10).padding(.vertical, 6)
+        .sheet(item: $related) { row in MailRelatedMessages(model: model, origin: row) }
     }
 
     @ViewBuilder private func control(_ item: MailReaderToolbarItem) -> some View {
@@ -86,6 +88,8 @@ struct MailReaderToolbar: View {
             icon(item, "archivebox") { model.archive() }.disabled(!allows(.archive))
         case .delete:
             icon(item, "trash") { model.delete() }
+                .help(deleteHelp)
+                .accessibilityLabel(deleteHelp)
                 .disabled(!allows(.delete, multiple: model.selectedConversationRowIDs.count > 1))
         case .reply:
             if NativeMailCenter.isActive, model.mailbox(message.mailbox)?.role == .drafts {
@@ -121,6 +125,15 @@ struct MailReaderToolbar: View {
     /// True when the mailbox rule (`MailRowMenu`) lets `action` run here, as the keys and menus check.
     private func allows(_ action: MailRowAction, multiple: Bool = false) -> Bool { model.refusal(action, multiple: multiple) == nil }
 
+    private var deleteHelp: String {
+        let count = model.selectedConversationRowIDs.count
+        if count > 1 { return "Delete \(count) conversations (⌫)" }
+        if let thread = model.shownThread, model.actionBox(message)?.role != .trash {
+            return "Delete \(thread.messages.count) loaded messages (⌫)"
+        }
+        return MailReaderToolbarItem.delete.help()
+    }
+
     private func icon(_ item: MailReaderToolbarItem, _ symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: symbol) }.help(item.help()).accessibilityLabel(item.title)
     }
@@ -142,6 +155,9 @@ struct MailReaderToolbar: View {
 
     private var more: some View {
         Menu {
+            if message.conversation != 0, message.conversation != message.rowID {
+                Button("Find Conversation Across Folders…") { related = message }
+            }
             Button(model.selected?.flagged == true ? "Unflag (⇧⌘L)" : "Flag (⇧⌘L)") { model.toggleFlag() }.disabled(!allows(.flagToggle))
             if allows(.junkToggle) {
                 Button(model.selectedIsJunk ? "Not Junk: Move to Inbox" : "Mark as Junk (⇧⌘J)") { model.setJunk(!model.selectedIsJunk) }
@@ -176,7 +192,28 @@ struct MailReaderToolbar: View {
                 Button(MailReaderToolbarItem.quotedTextTitle(shown: model.quotesShown)) { model.toggleQuotedText() }
             }
             Divider()
-            if model.canUseAIWriting { Button("Summarise") { model.summarise() }.disabled(model.detail == nil || model.aiWritingBusy) }
+            if model.canUseAIWriting {
+                Section("AI writing") {
+                    Button("Summarise Message") { model.summarise() }
+                    if model.shownThread != nil {
+                        Button("Summarise Loaded Replies") { model.summarise(conversation: true) }
+                    }
+                    Button(model.shownThread == nil ? "Find Follow-ups" : "Find Follow-ups in Loaded Replies") {
+                        model.summarise(conversation: true, followUps: true)
+                    }
+                    if allows(.reply) { Button("Draft a Reply") { model.suggestReply() } }
+                }.disabled(model.detail == nil || model.aiWritingBusy)
+            }
+            if model.shownThread != nil, model.actionBox(message)?.role != .trash,
+               model.selectedConversationRowIDs.count <= 1, allows(.delete) {
+                Button("Delete Only This Reply", role: .destructive) {
+                    guard model.selectedID == message.rowID, model.selected?.messageKey == message.messageKey,
+                          model.selectedConversationRowIDs.count <= 1,
+                          let current = model.selected, let box = model.actionBox(current),
+                          box.role != .trash, allows(.delete) else { return }
+                    model.deleteMessages([current])
+                }
+            }
             if allows(.deleteAllFromSender) {
                 Button("Delete All from \(model.selected?.sender ?? "Sender")", role: .destructive) { model.deleteAllFromSender() }
             }

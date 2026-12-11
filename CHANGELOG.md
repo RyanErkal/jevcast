@@ -2,6 +2,13 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
+## [1.25.0] - 2026-12-11
+
+- Dictation now supports tap or hold, live text, a personal dictionary and searchable, editable transcripts on macOS 26. It recovers from microphone changes, times out stalled transcription and checks the destination before inserting text.
+- Mail and Calendar open in separate resizable windows. Mail adds a separate compose window, draft switching, broader search and recovery for interrupted sends. Large messages have a limited cache.
+- Calendar adds quick entry, meeting suggestions, recurring event edits, recovery for unfinished events and Undo for supported edits. Google Calendar is read-only until you explicitly grant event access for an account. With access, you can invite guests, add Meet links and respond to invitations.
+- Jevcast records local timing and exit information. It can reopen after a crash at most twice in ten minutes. Quit and Force Quit do not trigger a restart.
+
 ## [1.24.1] - 2026-11-25
 
 - Removed the account-colour dots beside subjects in Mail. In a mixed inbox, hovering over a subject shows its account and VoiceOver includes it in the row label.

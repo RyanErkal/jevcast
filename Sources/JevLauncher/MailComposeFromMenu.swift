@@ -14,13 +14,13 @@ struct MailComposeFromMenu: View {
     var body: some View {
         Menu {
             ForEach(model.senders) { sender in
-                Button { model.selectSender(sender.id) } label: {
+                Button { if model.draft?.id == draft.id { model.selectSender(sender.id) } } label: {
                     if sender.id == current?.id { Label(sender.title, systemImage: "checkmark") } else { Text(sender.title) }
                 }
             }
             if draft.backend == MailBackend.jevcast.rawValue {
                 Divider()
-                Button("Insert Signature") { model.insertSignature() }
+                Button("Insert Signature") { if model.draft?.id == draft.id { model.insertSignature() } }
                     .disabled(model.signature(for: draft).isEmpty)
             }
         } label: {

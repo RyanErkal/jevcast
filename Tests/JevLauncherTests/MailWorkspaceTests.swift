@@ -55,6 +55,7 @@ final class MailWorkspaceTests: XCTestCase {
         var calls = 0
         let model = fixture(store: store, send: { _, _ in calls += 1 })
         model.draft = preparedDraft()
+        try await model.saveCompositionAsync()
         try Data("corrupt".utf8).write(to: directory.appendingPathComponent("composition.json"))
         XCTAssertNil(model.send())
         await model.finishSends()

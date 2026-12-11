@@ -10,6 +10,7 @@ import AppKit
     func openSourceCode()
     func reportIssue()
     func openMail()
+    func openCalendar()
     func showCleanup()
     func showTaskResults()
     func showAutomationsWindow()
@@ -45,6 +46,9 @@ enum AppMenus {
         main.addItem(submenu(edit))
 
         let window = NSMenu(title: "Window")
+        window.addItem(item("Mail", #selector(AppCommands.openMail), commands))
+        window.addItem(item("Calendar", #selector(AppCommands.openCalendar), commands))
+        window.addItem(.separator())
         window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         window.addItem(withTitle: "Minimise", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         main.addItem(submenu(window))

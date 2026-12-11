@@ -5,6 +5,7 @@ import LauncherCore
 struct KeysSettings: View {
     @ObservedObject var preferences: Preferences
     @ObservedObject var controller: HyperKeyController
+    let dictation: DictationController
     let resized: () -> Void
 
     var body: some View {
@@ -45,7 +46,7 @@ struct KeysSettings: View {
             Text("Click a key to record a new one. Choose Open App… for an app of your own.")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        KeyReference(preferences: preferences)
+        KeyReference(preferences: preferences, dictation: dictation)
             .onChange(of: preferences.hyperBindings) { _, _ in resized() }
             .onChange(of: preferences.hyperKeyEnabled) { _, _ in resized() }
     }

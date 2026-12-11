@@ -2,11 +2,16 @@ import Foundation
 
 public enum GoogleCalendarError: Error, LocalizedError, Equatable {
     case signInRequired, setupRequired, permissionDenied, invalidResponse, tooManyEvents, offline, unavailable
+    case editingDisabled, changed, uncertain, rejected
     public var errorDescription: String? {
         switch self {
         case .signInRequired: return "Sign in to Google Calendar again."
         case .setupRequired: return "Add a Google Desktop app client ID in Calendar › Connect Google."
-        case .permissionDenied: return "Google Calendar access was refused. Enable the Calendar API in your Google project and allow read-only Calendar access when you sign in."
+        case .permissionDenied: return "Google Calendar refused access. Check this calendar’s permissions and sign in again."
+        case .editingDisabled: return "Allow event editing when you sign in, then choose a writable Google calendar."
+        case .changed: return "This event changed or was removed. Refresh before editing again."
+        case .uncertain: return "Google did not confirm the change. Check the calendar before trying again."
+        case .rejected: return "Google refused the change. Check the event details and try again."
         case .invalidResponse: return "Google Calendar returned an invalid response. Try Refresh."
         case .tooManyEvents: return "This calendar has too many results to show safely. Select fewer calendars or a shorter date range."
         case .offline: return "Google Calendar is offline for this check."
@@ -23,6 +28,8 @@ public struct GoogleCalendarInfo: Decodable, Equatable, Identifiable, Sendable {
     public let selected: Bool?
     public let hidden: Bool?
     public let primary: Bool?
+    public let accessRole: String?
+    public var writable: Bool { accessRole == "owner" || accessRole == "writer" }
 }
 
 public struct CalendarGuest: Equatable, Sendable {
@@ -54,6 +61,17 @@ public struct GoogleCalendarEvent: Equatable, Identifiable, Sendable {
     public let timeZone: String?
     /// Your own answer when you are a guest: accepted, declined, tentative, or needsAction.
     public var myResponse: String? = nil
+    public var uid: String?
+    public var organizerEmail: String?
+    public var resourceID = ""
+    public var etag: String?
+    public var isOrganizer = false
+    public var recurring = false
+    public var seriesID: String?
+    public var recurrence: [String]?
+    public var guestEmails: [String]?
+    public var myEmail: String?
+    public var free = false
 }
 
 public enum CalendarLinks {
@@ -108,6 +126,12 @@ struct GoogleEventPayload: Decodable {
     let hangoutLink: String?
     let htmlLink: String?
     let conferenceData: Conference?
+    let iCalUID: String?
+    let recurringEventId: String?
+    let recurrence: [String]?
+    let etag: String?
+    let attendeesOmitted: Bool?
+    let transparency: String?
 
     func event(calendar: GoogleCalendarInfo, displayCalendar: Calendar) throws -> GoogleCalendarEvent? {
         guard status != "cancelled", !(attendees ?? []).contains(where: { $0.isCurrentUser == true && $0.responseStatus == "declined" }) else { return nil }
@@ -118,13 +142,19 @@ struct GoogleEventPayload: Decodable {
         let meeting = MeetingLink.find(in: [hangoutLink] + (conferenceData?.entryPoints ?? []).filter { $0.entryPointType == "video" }.map(\.uri) + [location, description])
         var links = (attachments ?? []).compactMap { item in CalendarLinks.web(item.fileUrl).map { CalendarAttachment(title: item.title ?? "Attachment", url: $0) } }
         for link in CalendarLinks.noteLinks(description ?? "") where !links.contains(where: { $0.url == link.url }) { links.append(link) }
+        let own = attendees?.first(where: { $0.isCurrentUser == true })
+        let addresses = attendees?.compactMap(\.email) ?? []
         return GoogleCalendarEvent(id: calendar.id + ":" + id, calendarID: calendar.id, title: summary ?? "Untitled event",
             start: first, end: last, allDay: allDay, notes: CalendarLinks.plainNotes(description ?? ""), location: location ?? "",
             organizer: organizer?.displayName ?? organizer?.email ?? "",
             guests: (attendees ?? []).map { CalendarGuest(name: $0.displayName ?? $0.email ?? "Guest", response: $0.responseStatus ?? "needsAction") },
             attachments: links,
             meetingURL: meeting.flatMap { CalendarLinks.web($0.absoluteString) }, webURL: CalendarLinks.web(htmlLink), timeZone: start.timeZone ?? calendar.timeZone,
-            myResponse: (attendees ?? []).first(where: { $0.isCurrentUser == true })?.responseStatus)
+            myResponse: own?.responseStatus, uid: iCalUID, organizerEmail: organizer?.email,
+            resourceID: id, etag: etag, isOrganizer: organizer?.isCurrentUser == true, recurring: recurringEventId != nil,
+            seriesID: recurringEventId, recurrence: recurrence,
+            guestEmails: attendeesOmitted != true && addresses.count == (attendees?.count ?? 0) ? addresses : nil,
+            myEmail: own?.email, free: transparency == "transparent")
     }
 
     private static func date(_ moment: Moment, allDay: Bool, calendar: Calendar, zone: String?) -> Date? {

@@ -1,5 +1,6 @@
 import Network
 import AppKit
+import os
 import LauncherCore
 
 /// Where Mail reads mail: Apple Mail's own store, or the accounts Jevcast syncs itself.
@@ -61,6 +62,8 @@ final class NativeMailCenter: ObservableObject {
     private var lastRoute: String?
     private var sawRoute = false
     private var networkWork: Task<Void, Never>?
+    private var indexUpgrade: Task<Void, Never>?
+    private var syncTraces: [String: (OSSignpostID, TimeInterval)] = [:]
 
     init(backend: MailBackend = .current, accounts: [NativeMailAccount] = [], defaults: UserDefaults? = .standard) {
         self.backend = backend; self.accounts = accounts; self.defaults = defaults
@@ -70,12 +73,22 @@ final class NativeMailCenter: ObservableObject {
     func recordState(_ id: String, _ state: MailAccountSync.State) {
         guard accounts.contains(where: { $0.id == id }) else { return }
         states[id] = state
+        switch state {
+        case .syncing:
+            if syncTraces[id] == nil { syncTraces[id] = PerformanceTrace.start("MailSync") }
+        default:
+            if let trace = syncTraces.removeValue(forKey: id) { PerformanceTrace.end("MailSync", trace) }
+        }
         if case .ready(let date) = state {
             lastSuccessfulSync[id] = date
             defaults?.set(lastSuccessfulSync, forKey: Self.lastSyncKey)
+            // This account's pass already replayed its changes. Replaying every other account
+            // here both races in-flight moves and repeatedly scans every attachment directory.
             Task { [weak self] in
-                await self?.engine?.reconcileOfflineActions()
-                await self?.refreshOfflineState()
+                guard let self, let store = self.offlineStore,
+                      let status = try? await store.offlineQueueStatus(accountID: id),
+                      self.accounts.contains(where: { $0.id == id }) else { return }
+                if self.offlineQueueStatus[id] != status { self.offlineQueueStatus[id] = status }
             }
         }
     }
@@ -132,15 +145,27 @@ final class NativeMailCenter: ObservableObject {
     func start() {
         accounts = Self.loadAccounts()
         backend = MailBackend.current
-        Task { await refreshOfflineState() }
+        Task { await refreshOfflineState(includeStorage: false) }
         if wakeObserver == nil {
-            wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
-                guard let engine = NativeMailCenter.activeEngine else { return }
-                Task { await engine.wake() }
+            wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.scheduleReconnect() }
             }
         }
         watchNetwork()
         guard Self.isActive, !accounts.isEmpty, let engine = ensureEngine() else { return }
+        if indexUpgrade == nil {
+            indexUpgrade = Task(priority: .background) { [weak self] in
+                defer { self?.indexUpgrade = nil }
+                var cursor: Int64 = 0
+                do {
+                    while !Task.isCancelled {
+                        try await Task.sleep(for: .milliseconds(250))
+                        guard !Task.isCancelled, let next = try await engine.store.upgradeSearchDetails(after: cursor) else { break }
+                        cursor = next
+                    }
+                } catch { /* Resume unfinished rows next launch. */ }
+            }
+        }
         let accounts = self.accounts
         Task { await engine.setAccounts(accounts) }
     }
@@ -153,7 +178,8 @@ final class NativeMailCenter: ObservableObject {
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
             let online = path.status == .satisfied
-            let route = path.availableInterfaces.map(\.name).sorted().joined(separator: ",")
+            let route = path.availableInterfaces.filter { path.usesInterfaceType($0.type) }
+                .map(\.name).sorted().joined(separator: ",") + "|\(path.supportsIPv4)|\(path.supportsIPv6)|\(path.isExpensive)"
             Task { @MainActor [weak self] in self?.networkChanged(online: online, route: route) }
         }
         monitor.start(queue: DispatchQueue(label: "jevcast.mail.network", qos: .utility))
@@ -162,14 +188,19 @@ final class NativeMailCenter: ObservableObject {
 
     private func networkChanged(online: Bool, route: String) {
         if isOnline != online { isOnline = online }
+        if !online { networkWork?.cancel() }
         defer { lastRoute = online ? route : nil; sawRoute = true }
         // The first report is the state at launch, not a change.
         guard sawRoute, online, lastRoute != route else { return }
+        scheduleReconnect()
+    }
+
+    private func scheduleReconnect() {
         networkWork?.cancel()
-        networkWork = Task { @MainActor in
+        networkWork = Task { @MainActor [weak self] in
             // A network switch reports several times. One reconnect follows the last report.
             try? await Task.sleep(nanoseconds: 2_000_000_000)
-            guard !Task.isCancelled, let engine = NativeMailCenter.activeEngine else { return }
+            guard !Task.isCancelled, self?.isOnline == true, let engine = NativeMailCenter.activeEngine else { return }
             await engine.wake()
         }
     }
@@ -177,7 +208,7 @@ final class NativeMailCenter: ObservableObject {
     func setBackend(_ new: MailBackend) {
         UserDefaults.standard.set(new.rawValue, forKey: MailBackend.key)
         backend = new
-        if new == .jevcast { start() } else if let engine { Task { await engine.stopAll() } }
+        if new == .jevcast { start() } else if let engine { indexUpgrade?.cancel(); Task { await engine.stopAll() } }
         Self.postChanged()
     }
 
@@ -211,17 +242,19 @@ final class NativeMailCenter: ObservableObject {
         return store
     }
 
-    func refreshOfflineState() async {
+    func refreshOfflineState(includeStorage: Bool = true) async {
         guard !accounts.isEmpty || offlineStore != nil else { return }
         guard let store = try? openOfflineStore() else { return }
         let IDs = accounts.map(\.id)
         if let policies = try? await store.offlinePolicies(for: IDs) { offlinePolicies = policies }
-        if let coverage = try? await store.offlineCoverage() {
-            offlineCoverage = Dictionary(grouping: coverage, by: \.accountID)
+        if includeStorage {
+            if let coverage = try? await store.offlineCoverage() {
+                offlineCoverage = Dictionary(grouping: coverage, by: \.accountID)
+            }
+            var storage: [String: MailOfflineStorageReport] = [:]
+            for id in IDs { if let report = try? await store.offlineStorage(accountID: id) { storage[id] = report } }
+            offlineStorageReports = storage
         }
-        var storage: [String: MailOfflineStorageReport] = [:]
-        for id in IDs { if let report = try? await store.offlineStorage(accountID: id) { storage[id] = report } }
-        offlineStorageReports = storage
         var queue: [String: MailOfflineQueueStatus] = [:]
         var actions: [String: [MailOfflineAction]] = [:]
         for id in IDs {

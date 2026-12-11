@@ -30,8 +30,18 @@ struct MailReader: View {
                 // An invitation shows as a card with its answer buttons, above the message.
                 if let invite = model.invite { MailInviteCard(model: model, invite: invite) }
                 if let summary = model.summary {
-                    GroupBox { Text(summary).font(.system(size: 12)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                        label: { Label("AI summary", systemImage: "sparkles") }
+                    GroupBox {
+                        ScrollView {
+                            Text(summary).font(.system(size: 12)).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(maxHeight: 145)
+                    } label: {
+                        HStack {
+                            Label("AI summary", systemImage: "sparkles")
+                            Spacer()
+                            Button("Dismiss") { model.dismissSummary() }.buttonStyle(.link)
+                        }
+                    }
                         .padding(12)
                 }
                 Group {

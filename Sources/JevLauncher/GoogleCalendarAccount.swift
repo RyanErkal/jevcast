@@ -13,6 +13,8 @@ final class GoogleCalendarAccount: ObservableObject {
     /// short ID, and every one of its storage names ends in it.
     let slot: String
     @Published private(set) var connected: Bool
+    @Published private(set) var editingAllowed: Bool
+    private(set) var identity: UUID
     @Published private(set) var calendars: [GoogleCalendarInfo] = []
     @Published private(set) var enabledIDs: Set<String>
     private let defaults: UserDefaults
@@ -24,7 +26,9 @@ final class GoogleCalendarAccount: ObservableObject {
     private let readSecret: () throws -> String?
     private let writeSecret: (String?) throws -> Void
     private let authenticate: @MainActor (MailOAuthClient, String?) async throws -> MailOAuthToken
+    private let authenticateEditing: @MainActor (MailOAuthClient, String?) async throws -> MailOAuthToken
     private var refresh: Task<MailOAuthToken, Error>?
+    private var pendingChange: Task<GoogleCalendarTarget?, Error>?
     private var generation = UUID()
     private var suffix: String { Self.suffix(slot) }
     nonisolated static func suffix(_ slot: String) -> String { slot.isEmpty ? "" : "." + slot }
@@ -37,7 +41,9 @@ final class GoogleCalendarAccount: ObservableObject {
          deleteToken: (() throws -> Void)? = nil, readSecret: (() throws -> String?)? = nil,
          writeSecret: ((String?) throws -> Void)? = nil,
          authenticate: @escaping @MainActor (MailOAuthClient, String?) async throws -> MailOAuthToken = { client, secret in
-             try await browserToken(client: client, secret: secret)
+             try await browserToken(client: client, secret: secret, scopes: GoogleCalendarAPI.scopes)
+         }, authenticateEditing: @escaping @MainActor (MailOAuthClient, String?) async throws -> MailOAuthToken = { client, secret in
+             try await browserToken(client: client, secret: secret, scopes: GoogleCalendarAPI.editingScopes)
          }) {
         let suffix = Self.suffix(slot)
         let tokenAccount = Self.tokenKey + suffix, secretAccount = Self.secretKey + suffix, clientKey = Self.clientKey + suffix
@@ -68,7 +74,10 @@ final class GoogleCalendarAccount: ObservableObject {
             else { try KeychainStore.delete(account: secretAccount) }
         }
         self.authenticate = authenticate
+        self.authenticateEditing = authenticateEditing
         connected = defaults.bool(forKey: "calendarGoogleConnected" + suffix)
+        editingAllowed = defaults.bool(forKey: "calendarGoogleEditing" + suffix)
+        identity = defaults.string(forKey: "calendarGoogleIdentity" + suffix).flatMap(UUID.init(uuidString:)) ?? UUID()
         enabledIDs = Set(defaults.stringArray(forKey: "calendarGoogleEnabledIDs" + suffix) ?? [])
     }
 
@@ -77,12 +86,12 @@ final class GoogleCalendarAccount: ObservableObject {
     }
     var label: String { calendars.first(where: { $0.primary == true })?.summary ?? "Google Calendar" }
 
-    func signIn(clientID: String, secret: String) async throws {
+    func signIn(clientID: String, secret: String, editing: Bool = false) async throws {
         let current = generation
         let client = try MailOAuthClient(provider: .google, clientID: clientID)
         let previousID = self.clientID
         let clientSecret = secret.isEmpty && previousID == client.clientID ? try readSecret() : (secret.isEmpty ? nil : secret)
-        let token = try await authenticate(client, clientSecret)
+        let token = try await (editing ? authenticateEditing : authenticate)(client, clientSecret)
         try Task.checkCancellation()
         guard generation == current else { throw CancellationError() }
         // Check Calendar API access before replacing a working connection.
@@ -92,6 +101,11 @@ final class GoogleCalendarAccount: ObservableObject {
         if let clientSecret { try writeSecret(clientSecret) }
         else if previousID != client.clientID { try writeSecret(nil) }
         try saveToken(token)
+        pendingChange?.cancel()
+        identity = UUID()
+        defaults.set(identity.uuidString, forKey: "calendarGoogleIdentity" + suffix)
+        editingAllowed = editing
+        defaults.set(editing, forKey: "calendarGoogleEditing" + suffix)
         defaults.set(client.clientID, forKey: clientDefaultsKey)
         defaults.set(true, forKey: connectedKey)
         // A first Google sign-in shows Google. A further account keeps a merged view merged.
@@ -104,30 +118,38 @@ final class GoogleCalendarAccount: ObservableObject {
         CalendarPage.clearCache()
         defaults.removeObject(forKey: enabledKey)
         acceptCalendars(list)
+        NotificationCenter.default.post(name: Self.connectionChanged, object: self)
     }
 
-    private static func browserToken(client: MailOAuthClient, secret: String?) async throws -> MailOAuthToken {
+    static let connectionChanged = Notification.Name("JevcastCalendarConnectionChanged")
+
+    private static func browserToken(client: MailOAuthClient, secret: String?, scopes: [String]) async throws -> MailOAuthToken {
         try GoogleCalendarAPI.requireOnline()
         let authorization = try MailOAuthAuthorization()
         let server = try MailOAuthCallbackServer(authorization: authorization)
         defer { server.cancel() }
         let redirect = try await server.start(provider: .google)
-        let url = try authorization.url(client: client, redirect: redirect, email: "", scopes: GoogleCalendarAPI.scopes)
+        let url = try authorization.url(client: client, redirect: redirect, email: "", scopes: scopes)
         try Task.checkCancellation()
         guard NSWorkspace.shared.open(url) else { throw MailOAuthError.cancelled }
         let callback = try await server.wait()
         let code = try authorization.code(from: callback, redirect: redirect)
         return try await MailOAuthHTTP().exchange(code: code, authorization: authorization, redirect: redirect, client: client,
-                                                 secret: secret, scopes: GoogleCalendarAPI.scopes)
+                                                 secret: secret, scopes: scopes)
     }
 
     func disconnect() throws {
         try deleteToken()
+        pendingChange?.cancel()
         refresh?.cancel(); refresh = nil; generation = UUID()
         defaults.set(false, forKey: connectedKey)
+        editingAllowed = false; identity = UUID()
+        defaults.removeObject(forKey: "calendarGoogleEditing" + suffix)
+        defaults.removeObject(forKey: "calendarGoogleIdentity" + suffix)
         defaults.removeObject(forKey: enabledKey)
         connected = false; calendars = []; enabledIDs = []
         CalendarPage.clearCache()
+        NotificationCenter.default.post(name: Self.connectionChanged, object: self)
     }
 
     func setEnabled(_ id: String, enabled: Bool) {
@@ -148,9 +170,10 @@ final class GoogleCalendarAccount: ObservableObject {
             guard generation == current, connected else { throw CancellationError() }
             acceptCalendars(list)
         }
-        let result = try await api.events(in: range, calendars: calendars.filter { enabledIDs.contains($0.id) }, token: token.accessToken)
+        let selected = enabledIDs
+        let result = try await api.events(in: range, calendars: calendars.filter { selected.contains($0.id) }, token: token.accessToken)
         try Task.checkCancellation()
-        guard generation == current, connected else { throw CancellationError() }
+        guard generation == current, connected, selected == enabledIDs else { throw CancellationError() }
         return result
     }
 
@@ -160,13 +183,43 @@ final class GoogleCalendarAccount: ObservableObject {
         else { enabledIDs = Set(list.filter { $0.selected != false }.map(\.id)) }
     }
 
+    func destination(_ id: String) -> String { "google:" + identity.uuidString + ":" + id }
+
+    func canEdit(_ id: String) -> Bool {
+        connected && editingAllowed && enabledIDs.contains(id) && calendars.contains { $0.id == id && $0.writable }
+    }
+
+    @discardableResult
+    func change(_ change: GoogleCalendarChange, identity expected: UUID) async throws -> GoogleCalendarTarget? {
+        guard identity == expected, canEdit(change.calendarID) else { throw GoogleCalendarError.editingDisabled }
+        let token = try await credential()
+        try Task.checkCancellation()
+        guard identity == expected, canEdit(change.calendarID) else { throw GoogleCalendarError.editingDisabled }
+        guard pendingChange == nil else { throw GoogleCalendarError.uncertain }
+        let task = Task { [api] in try await api.change(change, token: token.accessToken) }
+        pendingChange = task
+        defer { pendingChange = nil }
+        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+
+    func series(calendar id: String, seriesID: String, uid: String) async throws -> GoogleCalendarEvent {
+        let expected = identity
+        guard canEdit(id), let calendar = calendars.first(where: { $0.id == id }) else { throw GoogleCalendarError.editingDisabled }
+        let token = try await credential()
+        guard expected == identity, canEdit(id) else { throw GoogleCalendarError.changed }
+        let event = try await api.series(calendar: calendar, seriesID: seriesID, uid: uid, token: token.accessToken)
+        guard expected == identity, canEdit(id) else { throw GoogleCalendarError.changed }
+        return event
+    }
+
     private func credential() async throws -> MailOAuthToken {
         if let refresh { return try await refresh.value }
         guard let stored = try readToken(), stored.clientID == clientID else { throw GoogleCalendarError.signInRequired }
         guard stored.needsRefresh else { return stored }
         let current = generation
         let client = try MailOAuthClient(provider: .google, clientID: clientID), secret = try readSecret(), http = http
-        let task = Task { try await http.refresh(stored, client: client, secret: secret, scopes: GoogleCalendarAPI.scopes) }
+        let scopes = editingAllowed ? GoogleCalendarAPI.editingScopes : GoogleCalendarAPI.scopes
+        let task = Task { try await http.refresh(stored, client: client, secret: secret, scopes: scopes) }
         refresh = task
         defer { if generation == current { refresh = nil } }
         do {

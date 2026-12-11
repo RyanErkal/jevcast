@@ -4,6 +4,25 @@ import LauncherCore
 
 @MainActor
 final class MailNotificationTests: XCTestCase {
+    func testEmptyInboxDeliversFirstArrivalAndRespectsPerAccountUnreadFilter() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var shown: [NotchAlert] = []
+        let center = MailNotificationCenter(ledgerURL: url, defaults: nil, showOnNotch: { shown.append($0) })
+        center.setAccount("a", enabled: true)
+        center.setAccount("b", enabled: true)
+        center.setUnreadOnly("a", enabled: true)
+        let now = Date()
+        center.observe([], initialLoad: true, accounts: ["a", "b"], now: now)
+        center.observe([
+            .init(id: "1", accountID: "a", sender: "one", subject: "First", receivedAt: now, isRead: false),
+            .init(id: "2", accountID: "a", sender: "two", subject: "Read", receivedAt: now, isRead: true),
+            .init(id: "3", accountID: "b", sender: "three", subject: "Read", receivedAt: now, isRead: true)
+        ], now: now)
+        XCTAssertEqual(shown.map(\.id), ["mail-notification:1", "mail-notification:3"])
+        XCTAssertEqual(center.lastSuppression, .alreadyRead)
+    }
+
     func testCenterUsesNotchClosureAndOpenBridge() {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("center-" + UUID().uuidString)
         let defaults = UserDefaults(suiteName: "MailNotificationTests." + UUID().uuidString)!

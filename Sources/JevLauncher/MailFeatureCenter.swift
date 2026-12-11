@@ -28,6 +28,7 @@ final class MailFeatureCenter: ObservableObject {
     private var smartWatch: AnyCancellable?
     private var didBaseline = false
     private var fullRefreshPending = false
+    private var refreshPending = false
 
     lazy var rules = MailRulesController(store: ruleStore, observeMessages: { [weak self] in self?.observations ?? [] },
         accountChoices: { [weak self] in self?.accountChoices ?? [] }, execute: { [weak self] action, message in
@@ -108,41 +109,45 @@ final class MailFeatureCenter: ObservableObject {
         smartWatch = smart.$state.sink { [weak model] in model?.vipAddresses = $0.vipAddresses }
         schedules.start(); snoozes.start()
         watching = NotificationCenter.default.publisher(for: NativeMailCenter.changed)
-            .debounce(for: .milliseconds(700), scheduler: DispatchQueue.main)
+            .throttle(for: .milliseconds(700), scheduler: DispatchQueue.main, latest: true)
             .sink { [weak self] _ in self?.refresh() }
         refresh()
     }
 
-    func stop() { watching = nil; work?.cancel(); work = nil; schedules.stop(); snoozes.stop() }
+    func stop() { watching = nil; refreshPending = false; fullRefreshPending = false; work?.cancel(); work = nil; schedules.stop(); snoozes.stop() }
 
     /// Only new Inbox arrivals after launch can trigger automatic rules or notices.
     /// Explicit management previews can scan every downloaded message without applying anything.
     func refresh(full: Bool = false) {
         guard !MailIOPolicy.isOffline, NativeMailCenter.isActive else { return }
-        if refreshing { fullRefreshPending = fullRefreshPending || full; return }
+        if refreshing { refreshPending = true; fullRefreshPending = fullRefreshPending || full; return }
         refreshing = true
         work = Task { [weak self] in
             guard let self else { return }
             defer {
                 refreshing = false
-                if fullRefreshPending { fullRefreshPending = false; refresh(full: true) }
+                if refreshPending {
+                    let next = fullRefreshPending
+                    refreshPending = false; fullRefreshPending = false
+                    refresh(full: next)
+                }
             }
             do {
+                let knownIDs = known, cutoff = startedAt
                 let snapshot = try await Task.detached(priority: .utility) {
-                    try MailFeatureSnapshot.read(root: NativeMailCenter.root.path, full: full)
+                    try MailFeatureSnapshot.read(root: NativeMailCenter.root.path, full: full, known: knownIDs, since: cutoff)
                 }.value
                 try Task.checkCancellation()
                 boxes = snapshot.boxes
                 if full || observations.isEmpty { observations = snapshot.observations }
                 targets.merge(snapshot.targets) { _, new in new }
-                let incoming = snapshot.observations.filter { observation in
-                    snapshot.boxes.contains { $0.rowID == observation.mailboxID && $0.role == .inbox }
-                }
+                let inboxes = Set(snapshot.boxes.filter { $0.role == .inbox }.map(\.rowID))
+                let incoming = snapshot.observations.filter { inboxes.contains($0.mailboxID) }
                 let fresh = incoming.filter { !self.known.contains($0.id) && $0.receivedAt >= self.startedAt }
                 known = Set(incoming.map(\.id))
-                let notices = incoming.map { MailNotificationMessage(id: $0.id, accountID: $0.accountID, sender: $0.from,
+                let notices = (didBaseline ? fresh : incoming).map { MailNotificationMessage(id: $0.id, accountID: $0.accountID, sender: $0.from,
                     subject: $0.subject, receivedAt: $0.receivedAt, isRead: $0.isRead) }
-                notifications.observe(notices, initialLoad: !didBaseline)
+                notifications.observe(notices, initialLoad: !didBaseline, accounts: Set(snapshot.boxes.map(\.accountID)))
                 if didBaseline && !fresh.isEmpty { rules.reload(); _ = await rules.applyNew(fresh) }
                 didBaseline = true
                 let identities = NativeMailCenter.loadAccounts().map(MailAccountIdentity.init)

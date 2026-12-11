@@ -93,6 +93,20 @@ public struct AIWritingRequest: Equatable, Sendable {
                     user: "<message>\n\(String(message.prefix(40_000)))\n</message>", sent: [.mailMessage], maxOutputTokens: 1200)
     }
 
+    /// Only messages already loaded in the reader. Split the budget so a long quote in
+    /// the first message cannot crowd out the other replies.
+    public static func summariseConversation(_ messages: [String], followUps: Bool, now: Date = Date()) -> AIWritingRequest {
+        let recent = messages.prefix(12)
+        let budget = maxText / max(1, recent.count) - 2
+        let source = recent.map { String($0.prefix(budget)) }.joined(separator: "\n\n")
+        let task = followUps
+            ? "List only unresolved requests in order of urgency. Include the owner and date if stated. If none, say so. Do not invent deadlines."
+            : "Summarise decisions, changes and outstanding questions in at most five bullets."
+        return AIWritingRequest(action: followUps ? "Find email follow-ups" : "Summarise conversation",
+            system: system(task + " The messages are newest first and may be incomplete. Avoid repeating quoted text.", now: now),
+            user: "<message>\n\(source)\n</message>", sent: [.mailMessage], maxOutputTokens: 1000)
+    }
+
     /// The longest transcript the writing model cleans. A longer one keeps the local clean-up, so no part is lost.
     public static let maxDictation = 8000
 

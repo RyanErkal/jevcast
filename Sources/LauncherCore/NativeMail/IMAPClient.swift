@@ -79,6 +79,7 @@ public actor IMAPClient {
         try Task.checkCancellation()
         if transport == nil { try await connect() }
         do { return try await body() } catch let error where retry && Self.isConnectionError(error) {
+            try Task.checkCancellation()
             try await connect()
             return try await body()
         }

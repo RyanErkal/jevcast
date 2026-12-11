@@ -34,7 +34,7 @@ struct ComposeView: View {
         if let current = model.draft {
             // Not `Binding($model.draft)`: that force-unwraps, and the text editor reads the binding
             // once more after Send or Discard sets the draft to nil. A closed draft keeps its last value.
-            let binding = Binding<MailModel.Draft>(get: { model.draft ?? current },
+            let binding = Binding<MailModel.Draft>(get: { model.draft.flatMap { $0.id == current.id ? $0 : nil } ?? current },
                                                    set: { new in if model.draft?.id == current.id { model.draft = new } })
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -60,6 +60,11 @@ struct ComposeView: View {
             }
             .background(Color(nsColor: .textBackgroundColor))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .dropDestination(for: URL.self) { urls, _ in
+                guard !urls.isEmpty, urls.allSatisfy(\.isFileURL), model.draft?.id == current.id else { return false }
+                model.attachFiles(urls, to: current.id)
+                return true
+            }
             .alert("Add a Link to Selected Text", isPresented: $showsLink) {
                 TextField("https://", text: $link)
                 Button("Cancel", role: .cancel) {}
@@ -181,7 +186,11 @@ struct ComposeView: View {
                         Image(systemName: file.contentID == nil ? "doc" : "photo")
                         Text(file.filename).lineLimit(1)
                         Text(ByteCountFormatter.string(fromByteCount: Int64(file.data.count), countStyle: .file)).foregroundStyle(.secondary)
-                        Button { model.draft?.attachments.remove(at: index) } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.borderless)
+                        Button {
+                            guard let active = model.draft, active.id == draft.id, active.attachments.indices.contains(index),
+                                  active.attachments[index] == file else { return }
+                            model.draft?.attachments.remove(at: index)
+                        } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.borderless)
                     }.font(.caption).padding(6).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
                 }
             }
@@ -294,7 +303,16 @@ struct ComposeView: View {
             .layoutPriority(-1)
             Spacer(minLength: 8)
             HStack(spacing: 2) {
-                Button { model.pickAttachments() } label: { Image(systemName: "paperclip") }
+                if model.composeWindow == nil {
+                    Button {
+                        guard model.draft?.id == draft.id else { return }
+                        let window = MailComposeWindow(model: model, schedules: schedules, preferences: preferences)
+                        model.composeWindow = window
+                        window.show()
+                    } label: { Image(systemName: "arrow.up.right.square") }
+                    .help("Write in a separate window").accessibilityLabel("Write in a separate window")
+                }
+                Button { if model.draft?.id == draft.id { model.pickAttachments() } } label: { Image(systemName: "paperclip") }
                     .help("Attach files (⇧⌘A)").accessibilityLabel("Attach Files")
                 if native(draft) { formattingToggle }
             }
@@ -305,15 +323,15 @@ struct ComposeView: View {
                 }
                 .labelStyle(MailComposerFooter.compact(footerWidth) ? AnyLabelStyle(.iconOnly) : AnyLabelStyle(.titleAndIcon))
                 .fixedSize()
-                .disabled(model.aiWritingBusy || !draft.canSend)
+                .disabled(model.aiWritingBusy || !draft.canSend || model.attachmentsLoading[draft.id] != nil)
             }
             // Quiet beside Send, so the two are never mistaken for each other. Escape never
             // discards: it closes the composer and keeps the draft. The panel handles ⇧⌘⌫.
-            Button("Discard") { model.discardDraft() }
+            Button("Discard") { if model.draft?.id == draft.id { model.discardDraft() } }
             .buttonStyle(.borderless).foregroundStyle(.secondary)
             .fixedSize()
             .help("Discard (⇧⌘⌫)")
-            Button { model.send() } label: {
+            Button { if model.draft?.id == draft.id { model.send() } } label: {
                 HStack(spacing: 6) {
                     Text("Send")
                     Text("⌘↩").opacity(0.7)
@@ -324,7 +342,7 @@ struct ComposeView: View {
             .keyboardShortcut(.return, modifiers: .command)
             // Enabled but dimmed while something is missing, so pressing it says what.
             .opacity(draft.canSend ? 1 : 0.5)
-            .disabled(model.aiWritingBusy)
+            .disabled(model.aiWritingBusy || model.attachmentsLoading[draft.id] != nil)
             .help(model.aiWritingBusy ? "Wait until AI writing finishes." : draft.sendProblem ?? "Send (⌘Return). You can undo for 5 seconds.")
         }
         .controlSize(.regular)

@@ -1,3 +1,4 @@
+import AudioInput
 import AVFoundation
 import Combine
 import os.log
@@ -243,46 +244,20 @@ private final class CaptureWorker: @unchecked Sendable {
             return
         }
 
-        let inputNode = engine.inputNode
-        let format = inputNode.outputFormat(forBus: 0)
-        guard format.channelCount > 0 else {
-            failOnQueue(token: token, message: "No system microphone input is available.", handler: handler)
-            return
-        }
-
-        inputNode.installTap(onBus: 0, bufferSize: 1_024, format: format) { [weak self, weak request] buffer, _ in
+        guard JevPrepareInput(engine, 1_024, { [weak self, weak request] buffer, _ in
             guard let self, self.isRequested(token) else { return }
             request?.append(buffer)
+        }) != nil else {
+            failOnQueue(token: token, message: "The microphone is unavailable. Check the audio input.", handler: handler)
+            return
         }
         tapInstalled = true
-
-        guard isRequested(token) else {
-            cancelCaptureOnQueue()
+        guard isRequested(token) else { cancelCaptureOnQueue(); return }
+        guard JevStartInput(engine) else {
+            failOnQueue(token: token, message: "Could not start the system microphone.", handler: handler)
             return
         }
-
-        engine.prepare()
-        guard isRequested(token) else {
-            cancelCaptureOnQueue()
-            return
-        }
-
-        do {
-            try engine.start()
-        } catch {
-            failOnQueue(
-                token: token,
-                message: "Could not start the system microphone: \(error.localizedDescription)",
-                handler: handler
-            )
-            return
-        }
-
-        guard isRequested(token) else {
-            cancelCaptureOnQueue()
-            return
-        }
-
+        guard isRequested(token) else { cancelCaptureOnQueue(); return }
         handler(.listening)
     }
 
@@ -340,11 +315,8 @@ private final class CaptureWorker: @unchecked Sendable {
         }
         // Remove the tap before stopping so no buffer arrives for a stopped engine.
         if tapInstalled, let audioEngine {
-            audioEngine.inputNode.removeTap(onBus: 0)
+            JevStopInput(audioEngine)
             tapInstalled = false
-        }
-        if let audioEngine, audioEngine.isRunning {
-            audioEngine.stop()
         }
         audioEngine = nil
 

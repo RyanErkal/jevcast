@@ -17,6 +17,7 @@ public struct MailNotificationMessage: Codable, Equatable, Hashable, Sendable, I
 public struct MailNotificationSettings: Codable, Equatable, Sendable {
     public var enabledAccounts: Set<String>
     public var privatePreviews: Bool
+    public var unreadOnlyAccounts: Set<String>?
     public var quietStartMinute: Int?
     public var quietEndMinute: Int?
 
@@ -44,6 +45,7 @@ public struct MailNotificationSettings: Codable, Equatable, Sendable {
 }
 
 public enum MailNotificationSuppression: Equatable, Sendable {
+    case alreadyRead
     case disabledAccount
     case quietHours
     case initialHistory
@@ -158,6 +160,8 @@ public final class MailNotificationLedger: @unchecked Sendable {
         let decision: MailNotificationDecision
         if message.receivedAt < baseline.establishedAt {
             decision = .suppress(.oldHistory)
+        } else if message.isRead, settings.unreadOnlyAccounts?.contains(message.accountID) == true {
+            decision = .suppress(.alreadyRead)
         } else if settings.quietHoursContain(now, calendar: calendar) {
             decision = .suppress(.quietHours)
         } else {

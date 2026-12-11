@@ -100,7 +100,7 @@ extension LauncherModel {
             return LauncherResult(id: entry.id, title: entry.title, detail: "", symbol: entry.symbol, action: .route(Self.sourceRoutes[value] ?? entry.title.lowercased()), score: 0)
         case "view":
             if value == "mail" {
-                // Mail opens in the panel, so the panel stays open for it.
+                // The window route handles focus and hides the launcher.
                 return verbRow(entry, "Open Mail", after: .keepOpen) { [weak self] in self?.openMail?(nil); return nil }
             }
             // Without views, each opens its list in the launcher.

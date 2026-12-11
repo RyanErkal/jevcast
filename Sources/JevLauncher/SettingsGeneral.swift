@@ -12,6 +12,7 @@ struct GeneralSettings: View {
     let history: ClipboardHistory
     let changed: () -> Void
     let resized: () -> Void
+    @AppStorage("restartAfterCrash") private var restartAfterCrash = true
     @AppStorage("settingsGeneralPart") private var part: Part = .general
     var body: some View {
         Form {
@@ -39,6 +40,9 @@ struct GeneralSettings: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 LoginItemRows(preferences: preferences)
+                Toggle("Reopen after a crash", isOn: $restartAfterCrash)
+                Button("Show Local Diagnostics…") { AppHealth.reveal() }
+                    .help("Only exit codes, timing and memory use are recorded. Nothing is sent.")
             }
             Section("Launcher") {
                 Picker("Search the web with", selection: $preferences.webEngine) {

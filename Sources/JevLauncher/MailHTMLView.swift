@@ -132,12 +132,7 @@ struct MailHTMLView: NSViewRepresentable {
         let key = DocumentKey(id: documentID, html: html, images: inlineImages, remote: loadsRemote, fitsWidth: fitsWidth, surface: surface)
         let mark = pickPrefix == nil ? nil : marked
         guard let change = coordinator.state.change(to: key, mark: mark) else { return }
-        scroll?.documentChanged(view)
-        let markStyle = both(mark, pickPrefix).map { MailThreadHTML.mark($0, pick: $1) } ?? ""
-        let navigation = view.loadHTMLString(Self.document(html, inlineImages: inlineImages, remote: loadsRemote, fitsWidth: fitsWidth,
-                                                           surface: surface, mark: markStyle), baseURL: nil)
-        coordinator.loading(navigation, scroll: scroll, document: scroll?.document, hasContent: hasContent, in: view)
-        if change.hides { coordinator.hide(view, until: navigation) }
+        coordinator.display(view, scroll: scroll, hasContent: hasContent, hide: change.hides)
     }
 
     /// Shown in place of a message whose document could not load, so the previous message never shows under its header.
@@ -204,12 +199,65 @@ struct MailHTMLView: NSViewRepresentable {
         /// The message's own load, the reader's Space, and the document number it counts as.
         private var awaiting: (navigation: WKNavigation, document: Int, hasContent: Bool)?
         private weak var scroll: MailReaderScroll?
+        private weak var failedView: WKWebView?
+        private weak var retryButton: NSButton?
+        private var currentNavigation: WKNavigation?
+        private var contentAvailable = false
         /// True while the failure line shows in place of a message that could not load.
         private(set) var showingFailure = false
+
+        /// Incremental updates to a failed thread keep the latest content ready for Retry
+        /// without restarting a WebKit process that crashed on that same message.
+        func display(_ view: WKWebView, scroll: MailReaderScroll?, hasContent: Bool, hide: Bool) {
+            self.scroll = scroll
+            contentAvailable = hasContent
+            guard !showingFailure || hide, let key = state.shown else { return }
+            retryButton?.removeFromSuperview()
+            failedView = nil
+            scroll?.documentChanged(view)
+            let mark = both(state.mark, pickPrefix).map { MailThreadHTML.mark($0, pick: $1) } ?? ""
+            let html = MailHTMLView.document(key.html, inlineImages: key.images, remote: key.remote,
+                                              fitsWidth: key.fitsWidth, surface: key.surface, mark: mark)
+            let navigation = view.loadHTMLString(html, baseURL: nil)
+            let needsReveal = hide || pending != nil
+            pending = nil
+            loading(navigation, scroll: scroll, document: scroll?.document, hasContent: hasContent, in: view)
+            if needsReveal { self.hide(view, until: navigation) }
+        }
+
+        @objc private func retry() {
+            guard showingFailure, let view = failedView else { return }
+            display(view, scroll: scroll, hasContent: contentAvailable, hide: true)
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            pending = nil
+            awaiting = nil
+            currentNavigation = nil
+            scroll?.documentChanged(webView)
+            showingFailure = true
+            webView.alphaValue = 1
+            offerRetry(webView)
+        }
+
+        /// A native button also works when the web process is gone. Never let mail HTML
+        /// or a sender's link invoke the retry.
+        private func offerRetry(_ view: WKWebView) {
+            guard state.shown != nil, retryButton == nil else { return }
+            failedView = view
+            let button = NSButton(title: "Reload Message", target: self, action: #selector(retry))
+            button.bezelStyle = .rounded
+            button.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(button)
+            NSLayoutConstraint.activate([button.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+                                         button.centerYAnchor.constraint(equalTo: view.centerYAnchor)])
+            retryButton = button
+        }
 
         /// A new document starts loading. Space may page it once it commits, when it has content.
         func loading(_ navigation: WKNavigation?, scroll: MailReaderScroll?, document: Int?, hasContent: Bool, in view: WKWebView) {
             self.scroll = scroll
+            currentNavigation = navigation
             showingFailure = false
             guard let document else { awaiting = nil; return }
             guard let navigation else {
@@ -247,20 +295,28 @@ struct MailHTMLView: NSViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            if navigation === pending { reveal(webView) }
+            guard let navigation, navigation === currentNavigation || navigation === pending else { return }
+            webViewFailed(webView)
         }
 
         /// The message's document never committed, so the view still holds the previous one. It
         /// stays hidden and a short failure line loads in its place.
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            guard navigation === pending || navigation === awaiting?.navigation else { return }
+            guard let navigation, navigation === pending || navigation === currentNavigation else { return }
+            webViewFailed(webView)
+        }
+
+        private func webViewFailed(_ webView: WKWebView) {
             awaiting = nil
+            currentNavigation = nil
+            scroll?.documentChanged(webView)
             webView.alphaValue = 0
             // The failure line itself failed: the view stays hidden, and the pane shows.
             guard !showingFailure else { pending = nil; return }
             showingFailure = true
             let lineSurface: Surface = surface == .thread || surface == .message ? .message : .page
             pending = webView.loadHTMLString(MailHTMLView.document(MailHTMLView.failureLine, remote: false, surface: lineSurface), baseURL: nil)
+            offerRetry(webView)
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {

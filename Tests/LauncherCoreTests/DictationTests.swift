@@ -58,6 +58,38 @@ final class DictationTests: XCTestCase {
         XCTAssertFalse(DictationText.isFaithful("", to: "Hello"))
     }
 
+    func testDictionaryIsLiteralAndFormattingIsExplicit() {
+        var settings = DictationOptions()
+        settings.language = "en-GB"
+        settings.dictionary = "Jeff cast = Jevcast\nJeff = Geoff\nJevcast = other\nPrice = $5\nC++"
+        XCTAssertEqual(settings.format("Jeff cast and Jeff comma Price", singleLine: false), "Jevcast and Geoff comma $5")
+        XCTAssertEqual(settings.format("Jeffrey writes c++", singleLine: false), "Jeffrey writes C++")
+        settings.spokenFormatting = true
+        XCTAssertEqual(settings.format("Hello comma Sam new paragraph bullet point one bullet point two", singleLine: false),
+                       "Hello, Sam\n\n• one\n• two")
+        XCTAssertEqual(settings.format("Name new line phone", singleLine: true), "Name phone")
+        settings.language = "fr-FR"
+        XCTAssertEqual(settings.format("new line", singleLine: false), "new line")
+    }
+
+    func testTranscriptEditIsPrivateAndRejectsAnOutdatedEdit() async throws {
+        let (store, folder) = makeStore()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let entry = Transcript(text: "original", date: Date(timeIntervalSince1970: 1_700_000_000), duration: 2, target: nil, engine: "fake")
+        let saved = await store.record(entry, retention: .all)
+        XCTAssertTrue(saved)
+        try await store.edit(entry, text: "amended")
+        XCTAssertEqual(store.all().map(\.text), ["amended"])
+        do {
+            try await store.edit(entry, text: "stale")
+            XCTFail("Never overwrite an edit made after the list loaded.")
+        } catch {}
+        XCTAssertEqual(store.all().map(\.text), ["amended"])
+        let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first)
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+    }
+
     private func makeStore() -> (TranscriptStore, URL) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DictationTests-" + UUID().uuidString)
         return (TranscriptStore(folder: folder), folder)

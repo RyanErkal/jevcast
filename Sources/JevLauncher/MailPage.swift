@@ -3,7 +3,7 @@ import Combine
 import SwiftUI
 import LauncherCore
 
-/// Mail lives only in the launcher panel: the mailbox sidebar, the message list, and the selected
+/// Mail workspace: the mailbox sidebar, the message list, and the selected
 /// message or the open draft. ↑↓ move and preview, a message you move to is marked read, Return or
 /// a double click reads it across the panel, Space pages through it, ⌫ deletes, and ⌘N writes a
 /// new message. Letters always type in the filter, so replies use Apple Mail's keys: ⌘R, ⇧⌘R, and
@@ -78,7 +78,7 @@ final class MailPage: ObservableObject, LauncherPage {
     private var model: MailModel { mail ?? empty }
     var isTyping: Bool { composing || accountDetailsID != nil || tool != nil }
     /// True while the composer is on screen.
-    var composing: Bool { tool == nil && accountDetailsID == nil && mail?.draft != nil && !draftHidden }
+    var composing: Bool { tool == nil && accountDetailsID == nil && mail?.draft != nil && mail?.composeWindow == nil && !draftHidden }
     var openTitle: String { mail?.place != .outbox && mail?.selected != nil ? "Read" : "" }
 
     /// Mail opens where you left it in this session: the same mailbox and message, or the newest
@@ -102,6 +102,31 @@ final class MailPage: ObservableObject, LauncherPage {
     /// Mail on the inbox, such as for a search from an invitation in Calendar.
     func showInbox() {
         mail?.place = .inbox
+    }
+
+    /// Calendar sends an event identity, never a title search that might open another invitation.
+    func openInvitation(_ reference: CalendarInvitationReference) {
+        guard let mail else { return }
+        mail.invitationWork?.cancel()
+        guard let engine = NativeMailCenter.activeEngine else {
+            mail.banner = "Use a Jevcast mail account to find this invitation."
+            return
+        }
+        let accounts = reference.accountEmail.map { email in
+            let owners = accountCenter.accounts.filter { $0.email.caseInsensitiveCompare(email) == .orderedSame }.map(\.id)
+            let aliases = mail.senders.filter { $0.address.caseInsensitiveCompare(email) == .orderedSame }.map(\.accountID)
+            return Set(owners + aliases)
+        }
+        mail.invitationWork = Task { @MainActor [weak self, weak mail] in
+            defer { if !Task.isCancelled { mail?.invitationWork = nil } }
+            let row = try? await engine.store.invitationRow(reference, accounts: accounts)
+            guard !Task.isCancelled, NativeMailCenter.activeEngine === engine else { return }
+            guard let row else {
+                mail?.banner = "No unique invitation for this meeting was found in downloaded mail."
+                return
+            }
+            self?.show(row)
+        }
     }
     func closed(handingOff: Bool) {
         guard let mail else { return }
@@ -158,7 +183,7 @@ final class MailPage: ObservableObject, LauncherPage {
     /// The open draft closes as Escape closes it: saved, with a note that opens it again, or
     /// dropped when it is still exactly as Jevcast filled it in.
     private func keepDraft() {
-        guard let mail, mail.draft != nil, !draftHidden else { return }
+        guard let mail, mail.composeWindow == nil, mail.draft != nil, !draftHidden else { return }
         mail.closeDraft()
     }
 
@@ -200,7 +225,7 @@ final class MailPage: ObservableObject, LauncherPage {
             case .none: break
             }
         }
-        if flags == .command, key == "n" { mail.compose(); return true }
+        if flags == .command, key == "n" { mail.newDraftKeepingCurrent(); return true }
         if flags == .command, key == "k" { MailActionsMenu.show(self, mail); return true }
         if let change = Self.zoomChange(key, flags) {
             MailReading.zoom = MailReading.zoom(MailReading.zoom, change)
@@ -284,6 +309,10 @@ final class MailPage: ObservableObject, LauncherPage {
         }
         guard composing, let mail else { return false }
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "n" {
+            if !event.isARepeat { mail.newDraftKeepingCurrent() }
+            return true
+        }
         if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "a" { mail.pickAttachments(); return true }
         return false
     }
@@ -367,7 +396,7 @@ final class MailPage: ObservableObject, LauncherPage {
     func back() -> Bool {
         if tool != nil { tool = nil; return true }
         if accountDetailsID != nil { accountDetailsID = nil; return true }
-        if let mail, mail.draft != nil, !draftHidden {
+        if let mail, mail.composeWindow == nil, mail.draft != nil, !draftHidden {
             mail.closeDraft()
             return true
         }

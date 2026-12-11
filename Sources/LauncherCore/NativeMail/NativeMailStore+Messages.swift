@@ -247,7 +247,8 @@ extension NativeMailStore {
         guard FileManager.default.createFile(atPath: url.path, contents: file, attributes: [.posixPermissions: 0o600]) else {
             throw MailDatabase.Failure(text: "Could not save a message body.")
         }
-        let bodyText = MIMEMessage.parse(raw)?.readableText ?? ""
+        let parsed = indexText ? MIMEMessage.parse(raw) : nil
+        let bodyText = parsed?.readableText ?? ""
         let text = indexText ? Self.summary(bodyText) : ""
         try db.transaction {
             let old = try db.rows("SELECT summary FROM messages WHERE ROWID = ?", [.int(rowID)]).first?.first?.int
@@ -255,7 +256,9 @@ extension NativeMailStore {
             try db.run("INSERT INTO summaries (summary) VALUES (?)", [.text(text)])
             let summaryID = db.lastInsertID
             if indexText { try db.run("INSERT INTO message_body_text (message_rowid, text) VALUES (?, ?) ON CONFLICT(message_rowid) DO UPDATE SET text = excluded.text",
-                       [.int(rowID), .text(bodyText)]) }
+                       [.int(rowID), .text(bodyText)])
+                try writeSearchDetails(rowID, parsed)
+            }
             try db.run("UPDATE messages SET summary = ?, has_body = 1 WHERE ROWID = ?", [.int(summaryID), .int(rowID)])
             try updateSearchIndex(rowID)
         }
@@ -264,7 +267,7 @@ extension NativeMailStore {
 
     /// Saves full readable text for background search without retaining MIME attachment bytes.
     /// The message remains body-missing for the reader and can be fetched in full when opened.
-    public func saveIndexedBodyText(_ rowID: Int64, text bodyText: String) throws {
+    public func saveIndexedBodyText(_ rowID: Int64, text bodyText: String, message: MIMEMessage? = nil) throws {
         guard try bodyURL(rowID) != nil else { return }
         let preview = Self.summary(bodyText)
         try db.transaction {
@@ -274,6 +277,7 @@ extension NativeMailStore {
             let summaryID = db.lastInsertID
             try db.run("INSERT INTO message_body_text (message_rowid, text) VALUES (?, ?) ON CONFLICT(message_rowid) DO UPDATE SET text = excluded.text",
                        [.int(rowID), .text(bodyText)])
+            if let message { try writeSearchDetails(rowID, message) }
             try db.run("UPDATE messages SET summary = ? WHERE ROWID = ?", [.int(summaryID), .int(rowID)])
             try updateSearchIndex(rowID)
         }

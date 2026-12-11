@@ -1,13 +1,19 @@
 import SwiftUI
+import LauncherCore
 
 /// Read-only list of the shortcuts that are not on the Hyper layer.
 struct KeyReference: View {
     @ObservedObject var preferences: Preferences
+    @ObservedObject var dictation: DictationController
 
     var body: some View {
         Section {
             row(launcherKeys, "Open the launcher", note: "Change it in General.")
-            row(["Right ⌘"], "Hold to dictate", note: preferences.dictationEnabled ? nil : "Off. Turn it on in Settings › Voice.")
+            if DictationEngines.isSupported {
+                row([dictation.options.key == .command ? "Right ⌘" : "Right ⌥"],
+                    dictation.options.mode == .hold ? "Hold to dictate" : "Tap to start and stop dictation",
+                    note: preferences.dictationEnabled ? "Change it in Voice." : "Off. Turn it on in Settings › Voice.")
+            }
         } header: { Text("Global") }
         Section {
             row(["⌃", "⌥", "⌘", "←", "→", "↑", "↓"], "Halves")

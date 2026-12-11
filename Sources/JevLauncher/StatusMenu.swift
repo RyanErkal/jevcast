@@ -45,6 +45,14 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         if (preferences.windowShortcuts || preferences.edgeSnapping) && !Permission.accessibility.isGranted {
             list.append(Attention(title: "Allow Accessibility for Windows…", tab: .general))
         }
+        if preferences.dictationEnabled && DictationEngines.isSupported {
+            if !Permission.microphone.isGranted {
+                list.append(Attention(title: "Allow Microphone for Dictation…", tab: .voice))
+            }
+            if !Permission.accessibility.isGranted {
+                list.append(Attention(title: "Allow Dictation in Other Apps…", tab: .voice))
+            }
+        }
         if preferences.voiceEnabled && !(Permission.microphone.isGranted && Permission.speech.isGranted) {
             list.append(Attention(title: "Allow Microphone and Speech for Voice…", tab: .voice))
         }
@@ -67,6 +75,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
 
         menu.addItem(AppMenus.item("Mail", #selector(AppCommands.openMail), commands))
+        menu.addItem(AppMenus.item("Calendar", #selector(AppCommands.openCalendar), commands))
         menu.addItem(AppMenus.item("Clean Up…", #selector(AppCommands.showCleanup), commands))
         menu.addItem(AppMenus.item("Automations…", #selector(AppCommands.showAutomationsWindow), commands))
         let waiting = automations.attentionCount

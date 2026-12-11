@@ -28,14 +28,8 @@ struct CalendarTimeGrid: View {
                             let dayWidth = max(1, (geometry.size.width - rail) / CGFloat(max(1, page.days.count)))
                             todayTint(dayWidth: dayWidth, height: gridHeight).offset(x: rail)
                             lines(width: geometry.size.width, dayWidth: dayWidth)
-                            // A double-click on an empty time starts a new event there.
-                            Color.clear.contentShape(Rectangle())
+                            CalendarCreationArea(page: page, dayWidth: dayWidth, hourHeight: hourHeight)
                                 .frame(width: max(0, geometry.size.width - rail), height: hourHeight * 24).offset(x: rail, y: top)
-                                .onTapGesture(count: 2) { point in
-                                    let index = min(page.days.count - 1, max(0, Int(point.x / dayWidth)))
-                                    guard page.days.indices.contains(index) else { return }
-                                    page.beginCreate(on: page.days[index], minute: Int(point.y / hourHeight * 60))
-                                }
                             // One timer draws both the faint line under the events and the clock over them.
                             TimelineView(.periodic(from: .now, by: 30)) { context in
                                 ZStack(alignment: .topLeading) {
@@ -209,6 +203,46 @@ struct CalendarTimeGrid: View {
     }
 }
 
+/// Drag across an empty slot for a draft of that length; only the editor can save the draft.
+private struct CalendarCreationArea: View {
+    @ObservedObject var page: CalendarPage
+    let dayWidth: CGFloat
+    let hourHeight: CGFloat
+    @GestureState private var range: DragGesture.Value?
+
+    var body: some View {
+        Color.clear.contentShape(Rectangle())
+            .overlay(alignment: .topLeading) {
+                if let range {
+                    let slot = selection(range)
+                    RoundedRectangle(cornerRadius: 4).fill(Color.accentColor.opacity(0.2))
+                        .frame(width: max(1, dayWidth - 4), height: CGFloat(slot.length) * hourHeight / 60)
+                        .offset(x: CGFloat(slot.day) * dayWidth + 2, y: CGFloat(slot.start) * hourHeight / 60)
+                        .allowsHitTesting(false)
+                }
+            }
+            .onTapGesture(count: 2) { point in
+                let index = Int(point.x / dayWidth)
+                guard page.days.indices.contains(index) else { return }
+                page.beginCreate(on: page.days[index], minute: Int(point.y / hourHeight * 60))
+            }
+            .gesture(DragGesture(minimumDistance: 9)
+                .updating($range) { value, state, _ in state = value }
+                .onEnded { value in
+                    let slot = selection(value)
+                    guard page.days.indices.contains(slot.day) else { return }
+                    page.beginCreate(on: page.days[slot.day], minute: slot.start, duration: slot.length)
+                })
+    }
+
+    private func selection(_ value: DragGesture.Value) -> (day: Int, start: Int, length: Int) {
+        let lower = min(value.startLocation.y, value.location.y), upper = max(value.startLocation.y, value.location.y)
+        let start = min(1410, max(0, Int(lower / hourHeight * 4) * 15))
+        let end = min(1440, max(start + 15, Int(ceil(upper / hourHeight * 4)) * 15))
+        return (Int(value.startLocation.x / dayWidth), start, end - start)
+    }
+}
+
 /// One event in the hourly grid. An event Jevcast can change moves when dragged: up and down by
 /// quarter hours, sideways by days. It is saved when dropped.
 private struct CalendarGridEvent: View {
@@ -219,6 +253,7 @@ private struct CalendarGridEvent: View {
     let hourHeight: CGFloat
     let across: CGFloat
     @State private var drag = CGSize.zero
+    @GestureState private var resize: CGFloat = 0
 
     var body: some View {
         let button = CalendarEventButton(event: event, selected: page.selectedEvent?.id == event.id,
@@ -232,6 +267,20 @@ private struct CalendarGridEvent: View {
                         drag = .zero
                         page.move(event, minutes: move.minutes, days: move.days)
                     })
+                .overlay(alignment: .bottom) {
+                    if page.selectedEvent?.id == event.id {
+                        Capsule().fill(event.color).frame(width: min(24, across), height: 4)
+                            .padding(.vertical, 4).contentShape(Rectangle())
+                            .offset(y: resize)
+                            .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .global)
+                                .updating($resize) { value, state, _ in state = value.translation.height }
+                                .onEnded { value in
+                                    let change = CalendarEventDraft.snappedMinutes(Double(value.translation.height / hourHeight * 60))
+                                    page.move(event, minutes: change, days: 0, resizing: true)
+                                })
+                            .help("Drag to change the end time")
+                    }
+                }
         } else { button }
     }
 

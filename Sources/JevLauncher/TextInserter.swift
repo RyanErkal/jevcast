@@ -5,7 +5,7 @@ import Carbon
 /// Without Accessibility the text stays on the clipboard for the user to paste.
 @MainActor
 enum TextInserter {
-    enum Outcome: Equatable { case pasted, onClipboard }
+    enum Outcome: Equatable { case pasted, onClipboard, failed }
     nonisolated static let restoreDelay: UInt64 = 600_000_000
     /// Caps retained clipboard bytes during a dictation paste so huge copied media does not spike memory.
     nonisolated static let maxSnapshotBytes = 20 * 1024 * 1024
@@ -39,11 +39,14 @@ enum TextInserter {
                        onRestore restoreCallback: ((Int) -> Void)? = nil) -> Outcome {
         guard trusted else {
             pasteboard.clearContents()
-            pasteboard.setString(text, forType: .string)
-            return .onClipboard
+            return pasteboard.setString(text, forType: .string) ? .onClipboard : .failed
         }
         // A second paste before the first restore keeps the user's clipboard, not the first dictation.
-        let saved = pending.flatMap { $0.change == pasteboard.changeCount ? $0.saved : nil } ?? snapshot(pasteboard, maxBytes: maxBytes)
+        let original = pasteboard.changeCount
+        let saved = pending.flatMap { $0.change == original ? $0.saved : nil } ?? snapshot(pasteboard, maxBytes: maxBytes)
+        // Avoid destroying an uncopyable item, such as a promised file, or a newer user copy.
+        guard pasteboard.changeCount == original, saved.count == (pasteboard.pasteboardItems?.count ?? 0)
+            || pending?.change == original else { return .failed }
         pending?.restore.cancel()
         pending = nil
         // Write string and TransientType atomically in one item so clipboard history skips it.
@@ -51,7 +54,10 @@ enum TextInserter {
         transientItem.setString(text, forType: .string)
         transientItem.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
         pasteboard.clearContents()
-        pasteboard.writeObjects([transientItem])
+        guard pasteboard.writeObjects([transientItem]) else {
+            if !saved.isEmpty { pasteboard.writeObjects(saved) }
+            return .failed
+        }
         let change = pasteboard.changeCount
         paste()
         let notifyRestore = restoreCallback ?? (pasteboard === NSPasteboard.general ? Self.onRestore : nil)

@@ -118,12 +118,18 @@ struct MailMessageList: View {
             // Only the user's own change counts. The model's selection stays the truth, and the
             // table shows it again.
             guard Self.isUserSelection(ids, current: model.selectedConversationRowIDs, event: NSApp.currentEvent, table: table.view) else { return }
-            model.selectConversationRows(ids)
-            // A single click also gives the page draft/reader handling. Multi-selection stays
-            // in the list so the page's one-message selection cannot collapse the set.
-            if ids.count <= 1, let id = ids.sorted().last, let pick { pick(id) }
-            // After ⇧- or ⌘-click the filter takes the keys again, so letters still type there.
-            else if ids.count > 1, let focusFilter = page?.focusFilter { DispatchQueue.main.async { focusFilter() } }
+            // AppKit can write the binding while SwiftUI is drawing. Publish after that update,
+            // and discard a queued selection if another mailbox has replaced the list.
+            let generation = model.generation
+            RunLoop.main.perform(inModes: [.common, .default]) {
+                MainActor.assumeIsolated {
+                    guard generation == model.generation, ids != model.selectedConversationRowIDs,
+                          ids.allSatisfy({ model.conversation(row: $0) != nil }) else { return }
+                    model.selectConversationRows(ids)
+                    if ids.count == 1, let id = ids.first { pick?(id) }
+                    else if ids.count > 1 { page?.focusFilter?() }
+                }
+            }
         })
     }
 

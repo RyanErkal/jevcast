@@ -73,6 +73,10 @@ struct MailNotificationSettingsView: View {
                 ForEach(accounts) { account in
                     Toggle(account.email, isOn: Binding(get: { center.settings.enabledAccounts.contains(account.id) },
                         set: { center.setAccount(account.id, enabled: $0) }))
+                    if center.settings.enabledAccounts.contains(account.id) {
+                        Toggle("Only unread messages", isOn: Binding(get: { center.settings.unreadOnlyAccounts?.contains(account.id) == true },
+                            set: { center.setUnreadOnly(account.id, enabled: $0) })).padding(.leading, 20)
+                    }
                 }
                 Toggle("Hide sender and subject", isOn: Binding(get: { center.settings.privatePreviews }, set: center.setPrivatePreviews))
             }

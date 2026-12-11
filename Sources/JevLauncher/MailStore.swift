@@ -441,7 +441,9 @@ enum MailStore {
         let preferredList = query.preferred.sorted()
         var labelled = "0"
         if let labels = c.labels, !preferredList.isEmpty {
-            labelled = "EXISTS (SELECT 1 FROM labels WHERE \(labels.message) = m.ROWID AND \(labels.mailbox) IN ("
+            // Build the preferred set once. A correlated EXISTS scans the full labels table
+            // for each candidate when Mail has no index on the message column.
+            labelled = "m.ROWID IN (SELECT \(labels.message) FROM labels WHERE \(labels.mailbox) IN ("
                 + preferredList.map { _ in "?" }.joined(separator: ",") + "))"
         }
         let labelArguments: [SQLiteReader.Value] = labelled == "0" ? [] : preferredList.map { .int($0) }

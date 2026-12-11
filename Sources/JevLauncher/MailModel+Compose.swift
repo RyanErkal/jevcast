@@ -30,13 +30,13 @@ extension MailModel {
 
     /// Opens `new` in the composer. An open draft you changed stays: a view that hid it shows it
     /// again, with a note. A draft you closed (set aside) never blocks a new one: it stays in
-    /// Drafts and the new one opens. A message still in its undo time goes to Mail now.
+    /// Drafts and the new one opens. Switching editors must not end an earlier send's Undo time.
     /// `generated` is true for a draft Jevcast fills in itself (new, reply, forward, mail link), so
     /// Escape can drop it while you change nothing.
     @discardableResult
     func startDraft(_ new: Draft, generated: Bool = false) -> Bool {
         if let draft, draft.id != new.id {
-            if draftSetAside {
+            if draftSetAside || composeWindow != nil {
                 if draft.needsKeeping {
                     // The closed draft is the newest copy: it replaces any older one with its ID.
                     // A draft that did not go keeps its warning; only a draft you closed is quiet.
@@ -50,7 +50,6 @@ extension MailModel {
                 return false
             }
         }
-        sendPendingNow()
         var chosen = new
         if chosen.fromAccountID == nil { selectInitialSender(&chosen) }
         chosen.fillRecipients()
@@ -68,7 +67,8 @@ extension MailModel {
 
     /// The selected message's text, when it is `message` and has loaded.
     private func loadedSource(_ message: MailSummary) -> Draft.Source? {
-        guard selectedID == message.rowID, let detail else { return nil }
+        guard selectedID == message.rowID, selected?.mailbox == message.mailbox,
+              selected?.messageKey == message.messageKey, selected?.date == message.date, let detail else { return nil }
         return Draft.Source(rowID: message.rowID, message: detail, html: detailHTML)
     }
 
@@ -128,8 +128,12 @@ extension MailModel {
             do {
                 try await self?.saveCompositionAsync()
                 // Opened again or replaced meanwhile: the note has nothing to say.
-                if let self, self.draftSetAside, self.draft?.id == id { self.draftNote = "Draft saved." }
+                if let self, self.draftCheckpointTicket == ticket, self.draftSetAside, self.draft?.id == id,
+                   self.draftWriteError == nil, self.compositionRevision == self.savedCompositionRevision {
+                    self.draftNote = "Draft saved."
+                }
             } catch {
+                guard self?.draftCheckpointTicket == ticket else { return }
                 self?.draftNote = nil
                 self?.banner = "The draft could not be saved: " + error.localizedDescription
             }
@@ -200,6 +204,16 @@ extension MailModel {
     }
 
     private func refusal(_ draft: Draft) -> String? {
+        if attachmentsLoading[draft.id] != nil { return "Wait for the attachments to finish loading." }
+        if let delivery = deliveries.last(where: { $0.id == draft.id }) {
+            switch delivery.state {
+            case .queued, .sending, .sent, .sentCopyPending, .appleMailQueued:
+                return "This message was already submitted. Check Outbox before sending another copy."
+            case .uncertain:
+                return "This message may already be sent. Check Sent before resending."
+            case .failed, .undone: break
+            }
+        }
         if scheduledDraftIsProtected(draft.id) { return "This draft is held in Scheduled. Review or cancel it there before sending." }
         if aiWritingBusy { return "Wait until AI writing finishes." }
         if let problem = draft.sendProblem { return problem }
@@ -247,6 +261,10 @@ extension MailModel {
             do {
                 if let checkpointError { throw checkpointError }
                 guard draft.backend == MailBackend.current.rawValue else { throw LauncherError("The mail source changed. Nothing was sent.") }
+                guard self.senders.contains(where: {
+                    $0.accountID == draft.fromAccountID && $0.address.caseInsensitiveCompare(draft.fromAddress ?? "") == .orderedSame
+                        && $0.canSend(backend: MailBackend.current)
+                }) else { throw LauncherError("The sending account changed. Choose it again before sending.") }
                 ready = try await self.serverDrafts.prepareForSend(draft)
                 self.recordDelivery(ready, state: .sending)
                 try await self.saveCompositionAsync()
@@ -404,7 +422,7 @@ extension MailModel {
     /// Writes the reply body from the instruction in the draft, such as "yes, but next week".
     /// The text goes only into the same draft, and only when its body did not change meanwhile.
     func draftWithAI() {
-        guard let current = draft, !aiWritingBusy else { return }
+        guard let current = draft, canUseAIWriting, !aiWritingBusy else { return }
         aiWritingBusy = true
         let id = current.id, body = current.body, source = aiWritingSource(current)
         let instruction = current.instruction
@@ -413,10 +431,17 @@ extension MailModel {
         Task { @MainActor [weak self] in
             defer { self?.aiWritingBusy = false }
             do {
-                guard let reply = try await self?.aiWriting(.reply(message: source, instruction: instruction)), let self else { return }
+                guard let self, self.canUseAIWriting, self.draft?.id == id else { return }
+                guard self.draft?.body == body, self.draft?.instruction == instruction,
+                      self.draft?.fromIdentityID == current.fromIdentityID else {
+                    self.composeNote = "The AI draft was not used because you changed the message."
+                    return
+                }
+                let reply = try await self.aiWriting(.reply(message: source, instruction: instruction))
                 // Sent or discarded meanwhile: the text has no place to go.
-                guard self.draft?.id == id else { return }
-                guard self.draft?.body == body else {
+                guard self.draft?.id == id, self.canUseAIWriting else { return }
+                guard self.draft?.body == body, self.draft?.instruction == instruction,
+                      self.draft?.fromIdentityID == current.fromIdentityID else {
                     self.composeNote = "The AI draft was not used because you changed the message."
                     return
                 }

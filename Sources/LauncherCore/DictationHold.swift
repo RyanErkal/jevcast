@@ -1,7 +1,6 @@
 import Foundation
 
-/// The hold-to-dictate state machine for Right Command. Pure, so tests drive it with times.
-/// Recording starts on press so no speech is lost; a short tap or a chord such as ⌘C cancels it.
+/// The modifier state machine. The controller delays microphone activation until minimumHold.
 public struct DictationHold: Equatable, Sendable {
     public enum Event: Equatable, Sendable {
         /// Right Command went down (`true`) or up (`false`).
@@ -19,7 +18,7 @@ public struct DictationHold: Equatable, Sendable {
     enum State: Equatable, Sendable { case idle, holding(since: TimeInterval), cancelled }
 
     public static let rightCommandKeyCode: UInt16 = 54
-    public static let minimumHold: TimeInterval = 0.2
+    public static let minimumHold: TimeInterval = 0.16
     private(set) var state: State = .idle
     public init() {}
 

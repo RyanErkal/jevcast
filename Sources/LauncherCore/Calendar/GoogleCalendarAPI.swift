@@ -2,8 +2,9 @@ import Foundation
 
 public struct GoogleCalendarAPI: Sendable {
     public static let scopes = ["https://www.googleapis.com/auth/calendar.readonly"]
+    public static let editingScopes = scopes + ["https://www.googleapis.com/auth/calendar.events"]
     public typealias Request = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
-    private let request: Request
+    let request: Request
     public init(request: @escaping Request = GoogleCalendarAPI.network) { self.request = request }
 
     public static func requireOnline() throws {
@@ -24,7 +25,8 @@ public struct GoogleCalendarAPI: Sendable {
     public static let network: Request = { request in
         try requireOnline()
         guard let url = request.url, url.scheme == "https", url.host == "www.googleapis.com", url.port == nil,
-              url.path.hasPrefix("/calendar/v3/"), url.user == nil, url.password == nil, request.httpMethod == "GET" else { throw GoogleCalendarError.invalidResponse }
+              url.path.hasPrefix("/calendar/v3/"), url.user == nil, url.password == nil,
+              request.httpMethod == "GET" || validMutation(request) else { throw GoogleCalendarError.invalidResponse }
         do {
             let (data, response) = try await session.data(for: request)
             guard let response = response as? HTTPURLResponse else { throw GoogleCalendarError.invalidResponse }
@@ -101,10 +103,12 @@ public struct GoogleCalendarAPI: Sendable {
         return result
     }
 
-    private func get<T: Decodable>(path: String, query: [URLQueryItem], page: String?, token: String) async throws -> T {
+    func get<T: Decodable>(path: String, query: [URLQueryItem], page: String?, token: String) async throws -> T {
         guard !token.isEmpty, token.count < 32_768, token.unicodeScalars.allSatisfy({ $0.value > 32 && $0.value != 127 }),
               page.map({ !$0.isEmpty && $0.count <= 8192 }) ?? true else { throw GoogleCalendarError.invalidResponse }
-        var components = URLComponents(string: "https://www.googleapis.com/calendar/v3/" + path)!
+        guard var components = URLComponents(string: "https://www.googleapis.com/calendar/v3/" + path) else {
+            throw GoogleCalendarError.invalidResponse
+        }
         components.queryItems = query + (page.map { [.init(name: "pageToken", value: $0)] } ?? [])
         guard let url = components.url else { throw GoogleCalendarError.invalidResponse }
         var req = URLRequest(url: url); req.httpMethod = "GET"

@@ -90,4 +90,51 @@ final class NativeMailStoreSearchTests: XCTestCase {
         XCTAssertEqual(exhausted.rowIDs.count, 2)
         XCTAssertTrue(exhausted.complete)
     }
+
+    func testRecipientFilenameAndInvitationIndexesFollowBodyRetention() async throws {
+        let boxes = try await store.replaceMailboxes(account: "work", with: [.init(flags: [], delimiter: "/", rawName: "INBOX")])
+        let box = try XCTUnwrap(boxes.first)
+        let mail = SyncedMessage(uid: 1, date: Date())
+        try await store.upsert([mail], into: box.rowID)
+        let stored = try await store.rowID(uid: 1, in: box.rowID)
+        let row = try XCTUnwrap(stored)
+        let calendar = """
+        BEGIN:VCALENDAR
+        METHOD:REQUEST
+        BEGIN:VEVENT
+        UID:meeting-912
+        ORGANIZER:mailto:host@example.test
+        DTSTART:20261211T100000Z
+        SEQUENCE:2
+        END:VEVENT
+        END:VCALENDAR
+        """
+        let raw = """
+        To: participant@example.test
+        Content-Type: multipart/mixed; boundary="parts"
+
+        --parts
+        Content-Type: text/calendar
+        Content-Disposition: attachment; filename="planningdates.ics"
+
+        \(calendar)
+        --parts--
+        """
+        try await store.saveBody(row, raw: Data(raw.replacingOccurrences(of: "\n", with: "\r\n").utf8))
+        let found = try await store.searchIndexed(mailboxIDs: [box.rowID], text: "participant planningdates")
+        XCTAssertEqual(found, [row])
+        let start = try XCTUnwrap(CalendarInvite.parse(calendar)?.start)
+        let reference = CalendarInvitationReference(uid: "meeting-912", start: start, title: "Unrelated subject", organizer: "host@example.test")
+        let exact = try await store.invitationRow(reference, accounts: ["work"])
+        XCTAssertEqual(exact, row)
+        let wrongAccount = try await store.invitationRow(reference, accounts: ["personal"])
+        XCTAssertNil(wrongAccount)
+        let otherTime = try await store.invitationRow(.init(uid: reference.uid, start: start.addingTimeInterval(3600), title: reference.title), accounts: nil)
+        XCTAssertNil(otherTime)
+        try await store.clearOfflineCache(accountID: "work")
+        let cleared = try await store.invitationRow(reference, accounts: ["work"])
+        XCTAssertNil(cleared)
+        let gone = try await store.searchIndexed(mailboxIDs: [box.rowID], text: "planningdates")
+        XCTAssertTrue(gone.isEmpty)
+    }
 }

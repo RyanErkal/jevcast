@@ -1,27 +1,40 @@
 import AVFoundation
+import LauncherCore
 import Speech
 
 /// On-device transcription with SpeechAnalyzer and SpeechTranscriber (macOS 26).
 @available(macOS 26, *)
 final class AppleSpeechEngine: DictationEngine {
     let name = "apple-speech"
+    let settings: DictationOptions
+    private let preview: @MainActor (String?, Float?) -> Void
+
+    init(settings: DictationOptions = .init(), preview: @escaping @MainActor (String?, Float?) -> Void = { _, _ in }) {
+        self.settings = settings
+        self.preview = preview
+    }
 
     private func transcriber() async throws -> SpeechTranscriber {
         guard SpeechTranscriber.isAvailable else { throw LauncherError("On-device transcription is not available on this Mac.") }
-        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale.current) else {
-            throw LauncherError("Dictation does not support the language of this Mac yet.")
+        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: settings.locale) else {
+            throw LauncherError("Choose a supported language in Settings › Voice.")
         }
-        return SpeechTranscriber(locale: locale, preset: .transcription)
+        return SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
     }
 
     func prepare(status: @escaping @MainActor (String) -> Void) async throws {
-        try await ensureAssets(for: transcriber(), status: status)
+        let module = try await transcriber()
+        try await ensureAssets(for: module, status: status)
+        try Task.checkCancellation()
+        let analyzer = SpeechAnalyzer(modules: [module], options: .init(priority: .utility, modelRetention: .lingering))
+        try await analyzer.prepareToAnalyze(in: nil)
+        await analyzer.cancelAndFinishNow()
     }
 
     private func ensureAssets(for transcriber: SpeechTranscriber, status: @escaping @MainActor (String) -> Void) async throws {
         switch await AssetInventory.status(forModules: [transcriber]) {
         case .installed: return
-        case .unsupported: throw LauncherError("Dictation does not support the language of this Mac yet.")
+        case .unsupported: throw LauncherError("Choose a supported language in Settings › Voice.")
         case .supported, .downloading:
             await status("Downloading the speech model…")
             if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
@@ -40,25 +53,48 @@ final class AppleSpeechEngine: DictationEngine {
         try Task.checkCancellation()
         let options = SpeechAnalyzer.Options(priority: .userInitiated, modelRetention: .lingering)
         let analyzer = SpeechAnalyzer(modules: [transcriber], options: options)
+        if !settings.vocabulary.isEmpty {
+            let context = AnalysisContext()
+            context.contextualStrings[.general] = settings.vocabulary
+            try? await analyzer.setContext(context)
+        }
         let target = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber], considering: format) ?? format
         let converter = try PCMConverter(from: format, to: target)
         try Task.checkCancellation()
-        let (inputs, feed) = AsyncStream.makeStream(of: AnalyzerInput.self)
-        let collector = Task { () throws -> String in
-            var parts: [String] = []
+        let (inputs, feed) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .bufferingOldest(512))
+        let collector = Task { [preview] () throws -> String in
+            var final = ""
             for try await result in transcriber.results {
-                guard result.isFinal else { continue }
-                parts.append(String(result.text.characters))
+                try Task.checkCancellation()
+                let text = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+                if result.isFinal {
+                    if !text.isEmpty {
+                        if !final.isEmpty { final.append(" ") }
+                        final.append(text)
+                    }
+                    await preview(final, nil)
+                } else if !text.isEmpty {
+                    await preview(final.isEmpty ? text : final + " " + text, nil)
+                }
             }
-            return parts.joined(separator: " ")
+            return final
         }
         return try await withTaskCancellationHandler {
             do {
                 try Task.checkCancellation()
                 try await analyzer.start(inputSequence: inputs)
+                var lastMeter: TimeInterval = 0
                 for try await buffer in audio {
                     try Task.checkCancellation()
-                    if let converted = converter.convert(buffer) { feed.yield(AnalyzerInput(buffer: converted)) }
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if now - lastMeter >= 0.09 {
+                        lastMeter = now
+                        await preview(nil, Self.level(buffer))
+                    }
+                    if let converted = try converter.convert(buffer),
+                       case .dropped = feed.yield(AnalyzerInput(buffer: converted)) {
+                        throw LauncherError("Speech recognition fell behind. Try a shorter recording.")
+                    }
                 }
                 feed.finish()
                 // A cancelled dictation is not transcribed.
@@ -68,8 +104,10 @@ final class AppleSpeechEngine: DictationEngine {
             } catch {
                 // Stop the analyzer too, so the results task ends instead of waiting forever.
                 feed.finish()
-                await analyzer.cancelAndFinishNow()
                 collector.cancel()
+                // Cancellation already schedules teardown. Never wait on an unresponsive
+                // analyzer before reporting a route or conversion failure to the controller.
+                if !Task.isCancelled { Task { await analyzer.cancelAndFinishNow() } }
                 throw error
             }
         } onCancel: {
@@ -78,13 +116,29 @@ final class AppleSpeechEngine: DictationEngine {
             Task { await analyzer.cancelAndFinishNow() }
         }
     }
+
+    private static func level(_ buffer: AVAudioPCMBuffer) -> Float {
+        guard let channel = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
+        let stride = max(buffer.stride, 1)
+        var peak: Float = 0
+        for index in Swift.stride(from: 0, to: Int(buffer.frameLength), by: 8) {
+            peak = max(peak, abs(channel[index * stride]))
+        }
+        return min(1, sqrt(peak * 2.5))
+    }
 }
 
 /// Converts microphone buffers to the analyzer's format, in memory.
 struct PCMConverter {
+    private let source: AVAudioFormat
     private let stages: [(converter: AVAudioConverter, target: AVAudioFormat)]
 
     init(from source: AVAudioFormat, to target: AVAudioFormat) throws {
+        guard source.sampleRate.isFinite, source.sampleRate > 0, source.channelCount > 0,
+              target.sampleRate.isFinite, target.sampleRate > 0, target.channelCount > 0 else {
+            throw LauncherError("The microphone format is invalid.")
+        }
+        self.source = source
         if source == target {
             stages = []
             return
@@ -103,27 +157,34 @@ struct PCMConverter {
         throw LauncherError("This microphone’s audio format is not supported for dictation.")
     }
 
-    func convert(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+    func convert(_ buffer: AVAudioPCMBuffer) throws -> AVAudioPCMBuffer? {
+        guard buffer.format == source else { throw AudioCapture.Failure.routeChanged }
+        guard buffer.frameLength > 0 else { return nil }
         var current = buffer
         for stage in stages {
-            guard let next = Self.run(stage.converter, input: current, target: stage.target) else { return nil }
+            guard let next = try Self.run(stage.converter, input: current, target: stage.target) else { return nil }
             current = next
         }
         return current
     }
 
-    private static func run(_ converter: AVAudioConverter, input: AVAudioPCMBuffer, target: AVAudioFormat) -> AVAudioPCMBuffer? {
+    private static func run(_ converter: AVAudioConverter, input: AVAudioPCMBuffer, target: AVAudioFormat) throws -> AVAudioPCMBuffer? {
         let ratio = target.sampleRate / input.format.sampleRate
-        let capacity = AVAudioFrameCount((Double(input.frameLength) * ratio).rounded(.up)) + 16
-        guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return nil }
+        let frames = (Double(input.frameLength) * ratio).rounded(.up) + 16
+        guard frames.isFinite, (1...1_048_576).contains(frames),
+              let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: AVAudioFrameCount(frames)) else {
+            throw LauncherError("Could not allocate a microphone conversion buffer.")
+        }
         var supplied = false
         var error: NSError?
-        converter.convert(to: output, error: &error) { _, status in
+        let status = converter.convert(to: output, error: &error) { _, status in
             if supplied { status.pointee = .noDataNow; return nil }
             supplied = true
             status.pointee = .haveData
             return input
         }
-        return error == nil && output.frameLength > 0 ? output : nil
+        guard status != .error, error == nil else { throw LauncherError("Could not convert microphone audio.") }
+        // A resampler can consume a short buffer before producing its first frame.
+        return output.frameLength > 0 ? output : nil
     }
 }

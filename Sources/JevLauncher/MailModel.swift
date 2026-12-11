@@ -46,7 +46,16 @@ final class MailModel: ObservableObject {
     var listMetadataCache: MailListMetadata?
     /// How many times the list's metadata was worked out. Tests read it to see the cache is used.
     var listMetadataBuilds = 0
-    @Published var place: Place = .inbox { didSet { if oldValue != place { selectedID = nil; reload(); syncPlace() } } }
+    @Published var place: Place = .inbox {
+        didSet {
+            guard oldValue != place else { return }
+            restoredMessage = nil
+            selectedID = nil
+            rememberPosition()
+            reload()
+            syncPlace()
+        }
+    }
     @Published var search = "" { didSet { if oldValue != search { reloadSoon() } } }
     /// Structured filters are applied to the complete source range before the visible page.
     @Published var filter = MailFilter() { didSet { if oldValue != filter { reloadSoon() } } }
@@ -127,6 +136,7 @@ final class MailModel: ObservableObject {
         didSet {
             guard oldValue != selectedID else { return }
             keptUnread = nil
+            if selectedID != nil { rememberPosition() }
             loadSelected()
             armRead()
         }
@@ -174,6 +184,9 @@ final class MailModel: ObservableObject {
     /// A message to select once the list that holds it loads, such as one picked in the launcher.
     var pending: MailSummary?
     private var pendingOpen: Int64?
+    private var restoredMessage: MailSummary?
+    private var triedRestoration = false
+    var invitationWork: Task<Void, Never>?
     private var openWork: Task<Void, Never>?
     @Published private(set) var detail: MIMEMessage? {
         didSet {
@@ -202,6 +215,8 @@ final class MailModel: ObservableObject {
 
     // MARK: Compose state. MailModel+Compose.swift changes these; views only read them.
 
+    @Published var composeWindow: MailComposeWindow?
+    @Published var attachmentsLoading: [UUID: Int] = [:]
     /// The open reply, forward, or new message. Changing what it says clears the footer note and
     /// the first press of a discard.
     @Published var draft: Draft? {
@@ -239,6 +254,11 @@ final class MailModel: ObservableObject {
     let draftStore: MailDraftStore?
     lazy var serverDrafts = MailServerDraftCoordinator(model: self)
     @Published var persistenceProblem: String?
+    /// A transient write failure can be retried. A failed initial read must never be overwritten.
+    @Published var draftWriteError: String?
+    var compositionRevision: UInt64 = 0
+    var savedCompositionRevision: UInt64 = 0
+    var autosaveDeadline: ContinuousClock.Instant?
     var persistenceWork: Task<Void, Never>?
     /// Tickets of waiting sends that Undo took back.
     var undoneSends: Set<UUID> = []
@@ -296,9 +316,9 @@ final class MailModel: ObservableObject {
     /// Parsed and prepared bodies of recent messages, most recently used last, so moving back
     /// and forth shows them at once.
     struct Body: Sendable { let message: MIMEMessage; let html: String? }
-    private var bodies: [Int64: Body] = [:]
-    private var bodyOrder: [Int64] = []
-    private static let bodyLimit = 24
+    private var bodies = MailBodyCache()
+    private var selectedWork: Task<Void, Never>?
+    private var neighbourWork: Task<Void, Never>?
     /// Messages removed here whose change Mail has not written to its index yet. A refresh in the
     /// meantime must not bring them back. Each stays out while its change waits behind earlier
     /// ones, such as a run of deletes, and for two minutes after it is done.
@@ -350,7 +370,8 @@ final class MailModel: ObservableObject {
                 active?.generated = nil
                 draft = active; unsent = stored.unsent; deliveries = stored.deliveries
                 draftSetAside = active != nil && stored.activeSetAside == true
-                try draftStore.save(stored)
+                // Loading already marks interrupted sends for review. Never encode and rewrite
+                // an entire (possibly 100 MB) journal on the launch thread.
             } catch {
                 persistenceProblem = "Saved drafts could not be read: " + error.localizedDescription
                 banner = persistenceProblem
@@ -459,6 +480,8 @@ final class MailModel: ObservableObject {
 
     /// Closing never quits Apple Mail. Its own quit settings can permanently purge Trash.
     func stop() {
+        selectedWork?.cancel(); neighbourWork?.cancel(); loadingID = nil
+        invitationWork?.cancel(); invitationWork = nil
         poll?.cancel(); poll = nil; readTimer?.cancel()
         statusWork?.cancel(); statusWork = nil
         openWork?.cancel(); openWork = nil; pendingOpen = nil
@@ -518,15 +541,29 @@ final class MailModel: ObservableObject {
     func refreshStatus() {
         statusWork?.cancel()
         let provider = statusProvider
+        let position = triedRestoration ? nil : mailDefaults?.data(forKey: MailReadingPosition.key(MailBackend.current))
+            .flatMap { try? JSONDecoder().decode(MailReadingPosition.self, from: $0) }
         statusWork = Task { @MainActor [weak self] in
-            let status = await Task.detached(priority: .userInitiated) { provider() }.value
+            let (status, restored) = await Task.detached(priority: .userInitiated) {
+                let status = provider()
+                if case .ready(let root) = status { return (status, position?.read(root: root)) }
+                return (status, nil)
+            }.value
             guard !Task.isCancelled, let self else { return }
             self.statusWork = nil
             if self.status != status {
                 self.listStop.stop(); self.generation += 1
-                self.bodies.removeAll(); self.bodyOrder.removeAll()
+                self.bodies.removeAll()
                 self.conversationHeaders.removeAll(); self.conversationAttachments.removeAll()
                 self.select(nil, byUser: false)
+            }
+            if case .ready = status, !self.triedRestoration {
+                self.triedRestoration = true
+                if self.root == nil, self.place == .inbox, self.search.isEmpty, self.filter.isEmpty,
+                   self.pendingOpen == nil, self.invitationWork == nil, let restored {
+                    self.place = restored.0
+                    self.restoredMessage = restored.1
+                }
             }
             self.status = status
             guard let root = self.root else {
@@ -598,6 +635,8 @@ final class MailModel: ObservableObject {
         let generation = self.generation
         updateMailRunning()
         loadWork = Task { @MainActor [weak self] in
+            let trace = PerformanceTrace.start("MailList")
+            defer { PerformanceTrace.end("MailList", trace) }
             let result = await Task.detached(priority: .userInitiated) { () -> (MailStore.Page, [MailMailbox], MailStore.FileIdentity?, [Int64: MailStore.RowState])? in
                 let identity = MailStore.FileIdentity(path: MailStore.indexPath(root))
                 guard let boxes = try? MailStore.mailboxes(root: root) else { return nil }
@@ -613,7 +652,7 @@ final class MailModel: ObservableObject {
                 self.banner = "Mail's index could not be read. Try again in a moment."; return
             }
             if self.indexIdentity != identity {
-                self.bodies.removeAll(); self.bodyOrder.removeAll()
+                self.bodies.removeAll()
                 self.conversationHeaders.removeAll(); self.conversationAttachments.removeAll()
                 self.detail = nil; self.detailHTML = nil; self.detailMissing = false; self.loadingID = nil
             }
@@ -634,7 +673,15 @@ final class MailModel: ObservableObject {
                Self.isNewer(kept, than: last) == false, page.hasMore {
                 merged.append(kept)
             }
+            let restored = self.restoredMessage
+            self.restoredMessage = nil
+            if let restored, search.isEmpty, self.pending == nil, !merged.contains(where: { $0.rowID == restored.rowID }) {
+                merged.append(restored)
+            }
             self.install(Self.merge(merged, self.serverSearchRows, query: Self.query(place, search, boxes)))
+            if let restored, self.pending == nil, self.messages.contains(where: { $0 == restored }) {
+                self.select(restored.rowID, byUser: false)
+            }
             self.updateServerHistory()
             // Native FTS includes bodies in the page. Apple Mail's body matches follow separately.
             if !search.isEmpty { self.searchBodies(budget: 0.15) }
@@ -917,7 +964,7 @@ final class MailModel: ObservableObject {
         selectedID = rowID
         guard unchanged else { return }
         // The same row again, such as a message the list just inserted, still needs its body.
-        if detail == nil, !detailMissing { loadSelected() }
+        if detail == nil, !detailMissing, loadingID != rowID { loadSelected() }
         // Picking the message on screen again, such as in the launcher, opens it.
         if byUser { keptUnread = nil; selectionIsUsers = true; armRead() }
     }
@@ -940,8 +987,11 @@ final class MailModel: ObservableObject {
     /// is still being checked on the first opening of Mail. The next list that loads selects it,
     /// or, filtered, drops the request, so a later reload never acts on it.
     @discardableResult
-    func open(_ rowID: Int64) -> Bool {
-        if statusWork != nil { pendingOpen = rowID; return true }
+    func open(_ rowID: Int64, expected: MailSummary? = nil) -> Bool {
+        if statusWork != nil {
+            guard expected == nil else { banner = "Wait for Mail to refresh, then try again."; return false }
+            pendingOpen = rowID; return true
+        }
         guard let root else { return false }
         openWork?.cancel()
         openWork = Task { @MainActor [weak self] in
@@ -949,7 +999,9 @@ final class MailModel: ObservableObject {
                 try? MailStore.messages(root: root, .init(mailboxes: [], rowIDs: [rowID])).first
             }.value
             guard !Task.isCancelled, let self, self.root == root else { return }
-            guard let found else { self.banner = "This message is no longer in Mail's index."; return }
+            guard let found, expected == nil || (expected?.messageKey == found.messageKey &&
+                expected?.mailbox == found.mailbox && expected?.date == found.date && expected?.conversation == found.conversation)
+            else { self.banner = "This message is no longer in Mail's index."; return }
             self.pending = found
             // You asked for this message: filters that could hide it go, and the note says so.
             if !self.filter.isEmpty {
@@ -971,6 +1023,7 @@ final class MailModel: ObservableObject {
     /// Shows the selected message's body. Loading it again, such as after a refresh, leaves its
     /// read timer alone.
     private func loadSelected() {
+        selectedWork?.cancel(); neighbourWork?.cancel()
         summary = nil
         guard let root, let message = selected, let box = mailbox(message.mailbox) else {
             loadingID = nil
@@ -979,8 +1032,7 @@ final class MailModel: ObservableObject {
         let rowID = message.rowID
         let identity = indexIdentity
         loadingID = rowID
-        if let cached = bodies[rowID] {
-            remember(cached, for: rowID)
+        if let cached = bodies.read(rowID) {
             rememberConversationMetadata(message, detail: cached.message)
             detail = cached.message; detailHTML = cached.html; detailMissing = false
             captureSource(rowID)
@@ -990,13 +1042,21 @@ final class MailModel: ObservableObject {
         detail = nil; detailHTML = nil; detailMissing = false
         // A demo render of the reader while a body loads.
         if isDemo && demoHoldsBodies { return }
-        Task { @MainActor [weak self] in
+        selectedWork = Task { @MainActor [weak self] in
+            let trace = PerformanceTrace.start("MailMessage")
+            defer { PerformanceTrace.end("MailMessage", trace) }
+            guard !Task.isCancelled else { return }
             var loaded = await Task.detached(priority: .userInitiated) { Self.loadBody(root: root, box: box, rowID: rowID) }.value
             // A Jevcast account downloads a body the first time it is shown.
-            if loaded == nil, let engine = NativeMailCenter.activeEngine, (try? await engine.fetchBody(rowID)) == true {
-                loaded = await Task.detached(priority: .userInitiated) { Self.loadBody(root: root, box: box, rowID: rowID) }.value
+            if loaded == nil, NativeMailCenter.isNativeRoot(root), let engine = NativeMailCenter.activeEngine {
+                // Do not queue a download for every row skipped while holding an arrow key.
+                try? await Task.sleep(for: .milliseconds(65))
+                guard !Task.isCancelled, self?.selectedID == rowID, self?.indexIdentity == identity else { return }
+                if (try? await engine.fetchBody(rowID)) == true, !Task.isCancelled {
+                    loaded = await Task.detached(priority: .userInitiated) { Self.loadBody(root: root, box: box, rowID: rowID) }.value
+                }
             }
-            guard let self, self.root == root, self.indexIdentity == identity else { return }
+            guard !Task.isCancelled, let self, self.root == root, self.indexIdentity == identity else { return }
             if let loaded {
                 self.remember(loaded, for: rowID)
                 self.rememberConversationMetadata(message, detail: loaded.message)
@@ -1011,7 +1071,7 @@ final class MailModel: ObservableObject {
     }
 
     func retrySelectedBody() {
-        if let selectedID { bodies.removeValue(forKey: selectedID); bodyOrder.removeAll { $0 == selectedID } }
+        if let selectedID { bodies.remove(selectedID) }
         detailMissing = false
         loadSelected()
     }
@@ -1049,7 +1109,7 @@ final class MailModel: ObservableObject {
 
     /// Loads a visible thread member without changing the reader selection or marking it read.
     func conversationBody(_ message: MailSummary) async -> Body? {
-        if let cached = bodies[message.rowID] { return cached }
+        if let cached = bodies.read(message.rowID) { return cached }
         guard !isDemo, let root, let box = mailbox(message.mailbox) else { return nil }
         let identity = indexIdentity
         var loaded = await Task.detached(priority: .userInitiated) {
@@ -1072,7 +1132,7 @@ final class MailModel: ObservableObject {
 
     func installDemoBody(_ detail: MIMEMessage, rowID: Int64) {
         guard isDemo else { return }
-        bodies[rowID] = Body(message: detail, html: detail.html)
+        remember(Body(message: detail, html: detail.html), for: rowID)
     }
 
     /// Invented data for offline --snapshot-ui --demo renders. This does not start a mail source.
@@ -1081,7 +1141,7 @@ final class MailModel: ObservableObject {
         status = .ready(root: "/tmp/jevcast-demo-mail")
         self.mailboxes = mailboxes; self.messages = messages
         if let first = messages.first, let detail {
-            bodies[first.rowID] = Body(message: detail, html: detail.html)
+            remember(Body(message: detail, html: detail.html), for: first.rowID)
             rememberConversationMetadata(first, detail: detail)
             selectedMessageIDs = [first.rowID]
             selectedID = first.rowID
@@ -1089,10 +1149,7 @@ final class MailModel: ObservableObject {
     }
 
     private func remember(_ body: Body, for rowID: Int64) {
-        bodyOrder.removeAll { $0 == rowID }
-        bodyOrder.append(rowID)
-        bodies[rowID] = body
-        while bodyOrder.count > Self.bodyLimit { bodies.removeValue(forKey: bodyOrder.removeFirst()) }
+        bodies.insert(body, for: rowID)
     }
 
     /// Reads the messages above and below in the background, so the next one opens at once.
@@ -1104,11 +1161,13 @@ final class MailModel: ObservableObject {
             .compactMap { message in mailbox(message.mailbox).map { (message.rowID, $0) } }
         guard !wanted.isEmpty else { return }
         let identity = indexIdentity
-        Task { @MainActor [weak self] in
+        neighbourWork = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(85))
             for (id, box) in wanted {
+                guard !Task.isCancelled, self?.selectedID == rowID else { return }
                 if let loaded = await Task.detached(priority: .utility, operation: { Self.loadBody(root: root, box: box, rowID: id) }).value {
-                    guard let self, self.root == root, self.indexIdentity == identity else { return }
-                    self.remember(loaded, for: id)
+                    guard !Task.isCancelled, let self, self.root == root, self.indexIdentity == identity else { return }
+                    self.bodies.insert(loaded, for: id, prefetched: true)
                 }
             }
         }
@@ -1346,23 +1405,53 @@ final class MailModel: ObservableObject {
 
     // MARK: AI writing
 
-    private var messageText: String? {
-        guard let detail, let message = selected else { return nil }
+    private func messageText(_ message: MailSummary, _ detail: MIMEMessage) -> String {
         return "From: \(message.sender) <\(message.senderAddress)>\nSubject: \(message.subject)\nDate: \(message.date.formatted())\n\n" + String(detail.readableText.prefix(30_000))
     }
 
-    func summarise() {
-        guard let text = messageText, !aiWritingBusy else { return }
-        aiWritingBusy = true
-        let id = selectedID
-        Task { @MainActor [weak self] in
-            defer { self?.aiWritingBusy = false }
-            do {
-                let reply = try await self?.aiWriting(.summarise(message: text))
-                guard self?.selectedID == id else { return }
-                self?.summary = reply?.text
-            } catch { self?.banner = error.localizedDescription }
+    func summarise(conversation: Bool = false, followUps: Bool = false) {
+        guard canUseAIWriting, let message = selected, let detail, !aiWritingBusy else { return }
+        let request: AIWritingRequest
+        let prefix: String
+        if conversation || followUps {
+            let rows = conversation ? shownThread?.messages.map(\.summary) ?? [message] : [message]
+            let texts = rows.prefix(12).compactMap { row -> String? in
+                guard let body = row.rowID == message.rowID ? detail : bodies[row.rowID]?.message else { return nil }
+                return messageText(row, body)
+            }
+            guard !texts.isEmpty else { banner = "Wait for the conversation to load."; return }
+            request = .summariseConversation(texts, followUps: followUps)
+            prefix = rows.count > 1 ? "Based on \(texts.count) of \(rows.count) messages.\n" : ""
+        } else {
+            request = .summarise(message: messageText(message, detail))
+            prefix = ""
         }
+        aiWritingBusy = true
+        let identity = indexIdentity
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            @MainActor func current() -> Bool {
+                self.canUseAIWriting && self.indexIdentity == identity && self.selectedID == message.rowID
+                    && self.selected?.messageKey == message.messageKey && self.selected?.mailbox == message.mailbox
+            }
+            defer { self.aiWritingBusy = false }
+            do {
+                guard current() else { return }
+                let reply = try await self.aiWriting(request)
+                guard current() else { return }
+                self.summary = prefix + reply.text
+            } catch { if current() { self.banner = error.localizedDescription } }
+        }
+    }
+
+    func dismissSummary() { summary = nil }
+
+    func suggestReply() {
+        guard canUseAIWriting, let message = selected, detail != nil, !aiWritingBusy else { return }
+        let previous = draft?.id
+        reply(all: false)
+        guard let draft, draft.id != previous, draft.original?.rowID == message.rowID else { return }
+        draftWithAI()
     }
 }
 

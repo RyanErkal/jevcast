@@ -12,16 +12,20 @@ struct CalendarGoogleSignIn: View {
     @State private var problem: String?
     @State private var work: Task<Void, Never>?
     @State private var working = false
+    @State private var editing = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Label("Connect Google Calendar", systemImage: "calendar").font(.title2.weight(.semibold))
-            Text("Sign in through your browser. Jevcast can read your calendars, event details, and meeting links. It cannot change or delete Google events.")
+            Text("Sign in through your browser to read your calendars, event details and meeting links.")
                 .font(.callout).foregroundStyle(.secondary)
+            Toggle("Allow changes to Google Calendar events", isOn: $editing).disabled(working)
+            Text(editing ? "Allow Jevcast to create, edit and delete events, invite guests and respond to invitations when you choose. Google can notify guests." : "Read only. Sign in again with this option selected to allow editing.")
+                .font(.caption).foregroundStyle(.secondary)
             TextField("Google Desktop app client ID", text: $clientID)
             SecureField("Desktop client secret", text: $secret)
             Text("You can use the Google client already set up for Mail. Calendar has its own sign-in and token.").font(.caption).foregroundStyle(.secondary)
-            Text("Use a Desktop app OAuth client. Enable the Google Calendar API and add Calendar read-only access to the consent screen. Add your address as a test user while the app is in Testing. Leave the secret empty to keep the saved secret for this client.")
+            Text("Enable Google Calendar API and calendar.readonly in your Desktop app. For editing, add calendar.events. Leave the secret empty to keep the saved secret for this client.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Link("Google app setup", destination: MailOAuthProvider.google.setupURL)
@@ -44,7 +48,7 @@ struct CalendarGoogleSignIn: View {
         working = true; problem = nil
         work = Task { @MainActor in
             defer { working = false }
-            do { try await account.signIn(clientID: clientID, secret: secret); connected(); dismiss() }
+            do { try await account.signIn(clientID: clientID, secret: secret, editing: editing); connected(); dismiss() }
             catch is CancellationError {}
             catch let error as MailOAuthError {
                 problem = error == .invalidToken || error == .signInRequired

@@ -11,6 +11,9 @@ struct CalendarEventDetail: View {
     var delete: (() -> Void)?
     /// Opens the invitation in Mail, where it can be answered.
     var respond: (() -> Void)?
+    var duplicate: (() -> Void)?
+    var reply: ((CalendarInvite.Response) -> Void)?
+    var editSeries: (() -> Void)?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -100,12 +103,23 @@ struct CalendarEventDetail: View {
                     Button(role: .destructive, action: delete) { Label("Delete", systemImage: "trash").frame(maxWidth: .infinity) }.help("Delete (⌫)")
                 }
                 .buttonStyle(.bordered).controlSize(event.meetingURL == nil ? .large : .regular)
+                if event.seriesID != nil, event.uid != nil, let editSeries {
+                    Button("Edit Entire Series…", action: editSeries).buttonStyle(.link)
+                }
             } else if event.localID == nil, event.webURL != nil {
-                // An event read from Google is read only here. Its page in the browser can change it.
+                // Read-only calendars still link to the provider's original event.
                 Button(action: openCalendar) { Text("Open in Google Calendar").frame(maxWidth: .infinity) }
                     .buttonStyle(.bordered).controlSize(event.meetingURL == nil ? .large : .regular)
             }
+            if let duplicate { Button("Duplicate Event", action: duplicate).buttonStyle(.link) }
             if let answer = event.myResponse {
+                if let reply, event.googleTarget != nil, event.accountEmail != nil {
+                    HStack {
+                        Button("Accept") { reply(.accepted) }
+                        Button("Maybe") { reply(.tentative) }
+                        Button("Decline") { reply(.declined) }
+                    }.controlSize(.small)
+                }
                 HStack(spacing: 8) {
                     Image(systemName: answer == "accepted" ? "checkmark.circle.fill" : answer == "declined" ? "xmark.circle.fill" : "questionmark.circle")
                         .foregroundStyle(answer == "accepted" ? Color.green : answer == "declined" ? Color.red : Color.secondary)

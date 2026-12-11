@@ -41,6 +41,7 @@ struct JevLauncherApp {
         }
         // One copy at a time. A second copy shows the running one's launcher and exits.
         if InstanceGuard.check() == .handOff { return }
+        if !SingleInstance.isDiagnostic(CommandLine.arguments) { AppHealth.start() }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
@@ -77,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
     private let status = LauncherStatus()
     private var panel: LauncherPanel!
     private var settings: SettingsWindow?
+    private var workspaces: [ViewID: PageWindow] = [:]
     /// The shell behind the Terminal view. It keeps running while the launcher is closed.
     private var terminal: TerminalView?
     /// One mail model for the Mail view, kept between visits so drafts and sends outlive the panel. Made on first use.
@@ -160,7 +162,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
         if UISnapshots.directory == nil, !diagnostic {
             configureHotkeys()
             TextInserter.onRestore = { [weak self] count in self?.model.clipboard.ignoreChangeCount(count) }
-            dictation.canStart = { [weak self] in !(self?.wasVisible ?? false) }
             dictation.start()
             hyper.perform = { [weak self] action, flags in self?.performHyper(action, flags: flags) }
             hyper.launch()
@@ -177,7 +178,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
             catalogue.refresh(extra: preferences.appFolders)
         }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.wasVisible, event.window === self.panel else { return event }
+            guard let self else { return event }
+            if self.workspaces.values.contains(where: { $0.handle(event) }) { return nil }
+            guard self.wasVisible, event.window === self.panel else { return event }
             // An input method composing text owns Return, arrows, and Escape until it commits.
             if let editor = self.panel.firstResponder as? NSTextView, editor.hasMarkedText() { return event }
             // A view such as Mail takes ↑↓, Return, ⌫, and Escape; other keys type in the filter.
@@ -243,6 +246,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
         if !MailIOPolicy.isOffline { CalendarAlertCenter.shared.start() }
         // The runner opened the app for an alert: AutomationCenter shows it; nothing else opens.
         if alertLaunch { return }
+        if !diagnostic {
+            for id in [ViewID.mail, .calendar] where UserDefaults.standard.bool(forKey: "workspace.open." + id.rawValue) {
+                if workspaces[id]?.opened != true { workspace(id).present(activate: false) }
+            }
+        }
         if CommandLine.arguments.contains("--terminal") { showView(.terminal, fromHyper: true) }
         else if CommandLine.arguments.contains("--open") { show() }
         else if !preferences.welcomeShown || CommandLine.arguments.contains("--welcome") { showWelcome() }
@@ -252,6 +260,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
     /// take key focus, activate the app, block clicks, or show windows on screen.
     private func runSnapshots(to directory: String) {
         let demo = DemoData.isEnabled
+        if demo, CommandLine.arguments.contains("--workspaces-only") {
+            WorkspaceSnapshots.write(to: directory)
+            return
+        }
         if demo, CommandLine.arguments.contains("--mail-only") {
             MailSnapshots.writeAll(to: directory)
             return
@@ -619,14 +631,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
     /// in the launcher like any other failure. Mail on screen shows it in its banner.
     private func mailSendFailed(_ text: String) {
         // While Jevcast quits there is nothing left to show it in.
-        guard !quitting, !(wasVisible && model.page?.id == .mail) else { return }
+        guard !quitting, workspaces[.mail]?.isKey != true else { return }
         model.showFailure(text)
     }
-    /// Mail in the panel, optionally on one message, or with a new message to an address.
+    /// Mail in its own window, optionally on one message, or with a new message to an address.
     /// An open draft with text is kept, with a note, instead of a new one.
     func showMail(select rowID: Int64? = nil, compose address: String? = nil) {
         showView(.mail)
-        if let rowID { (model.page as? MailPage)?.show(rowID) }
+        if let rowID { (workspaces[.mail]?.page as? MailPage)?.show(rowID) }
         if let address { mailModel.compose(to: address) }
     }
     private var mailLinksReady = false
@@ -667,9 +679,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
         terminal = view
         return view
     }
-    /// Shows the launcher as a view, such as Mail, in place of a separate window.
+    /// The launcher is transient. Mail and Calendar keep their own filters, focus and navigation.
+    private func workspace(_ view: ViewID) -> PageWindow {
+        if let existing = workspaces[view] { return existing }
+        let made = PageWindow { field in
+            if view == .mail {
+                let mail = self.mailModel
+                return MailPage(mail: mail, focusFilter: { [weak field] in
+                    guard let field, let window = field.window, window.isKeyWindow else { return }
+                    window.makeFirstResponder(field)
+                }, clearQuery: { [weak field, weak mail] in
+                    field?.stringValue = ""
+                    mail?.search = ""
+                }, features: .shared, sidebarDefaults: .standard)
+            }
+            let list = SourcePage(.calendar, source: CalendarSource(), model: self.model, scope: "week",
+                                  hasDetail: true, emptyText: "Nothing in the next seven days.",
+                                  popOut: { CalendarSource.openApp("com.apple.iCal") })
+            return CalendarPage(list: list, readsEvents: true, openMail: self.pageLinks.openInvitation)
+        } switchPage: { [weak self] in self?.showView(view == .mail ? .calendar : .mail) }
+        made.onVisibilityChange = { visible in
+            UserDefaults.standard.set(visible, forKey: "workspace.open." + view.rawValue)
+        }
+        workspaces[view] = made
+        return made
+    }
+
+    /// Other views share the launcher panel.
     /// `fromHyper` makes Escape close the launcher instead of going back to search.
     func showView(_ view: ViewID, fromHyper: Bool = false) {
+        if view == .mail || view == .calendar {
+            hide(restoreFocus: false)
+            workspace(view).present()
+            return
+        }
         show(); model.showView(view, fromHyper: fromHyper)
     }
     private func showRunView(_ run: ScheduledBriefRun) {
@@ -679,6 +722,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
     /// What views share with the app: Mail's model, the task result window, and the shell.
     private var pageLinks: LauncherPages.Links {
         .init(mail: { [unowned self] in self.mailModel },
+              openInvitation: { [weak self] reference in
+                  self?.showMail()
+                  (self?.workspaces[.mail]?.page as? MailPage)?.openInvitation(reference)
+              },
               runWindow: { [weak self] run in self?.showRun(run) },
               terminal: { [weak self] in self?.runningTerminal() })
     }
@@ -718,6 +765,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
     }
     @objc func checkForUpdates() { updates.checkAndReport() }
     @objc func openMail() { showView(.mail) }
+    @objc func openCalendar() { showView(.calendar) }
     @objc func showCleanup() { showView(.cleanup) }
     @objc func showTaskResults() { showView(.tasks) }
     @objc func showAbout() { AboutPanel.show() }
@@ -731,31 +779,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if UISnapshots.directory != nil { return .terminateNow }
-        // Save pending clipboard work, but never let a stalled save block quitting. While AppKit waits for
-        // the reply it runs the loop in modal mode, so the reply is scheduled in that mode too; 2 s at most.
-        // A message in its undo time goes to Mail now, and quitting waits for it: 90 s at most, longer
-        // than the 30 s limit of one Mail script. A draft you just closed is written first, with the same limit.
-        let sends = madeMailModel.flatMap { $0.sending ? $0 : nil }
-        let drafts = madeMailModel.flatMap { $0.savingDraft ? $0 : nil }
-        let scheduled = !MailFeatureCenter.shared.schedules.dispatching.isEmpty
-        MailFeatureCenter.shared.stop()
+        if let calendar = workspaces[.calendar], calendar.hasUnsavedChanges {
+            calendar.explainPendingEdit()
+            return .terminateCancel
+        }
+        let mail = madeMailModel
+        let features = MailFeatureCenter.shared
+        let pending = mail?.needsQuitCheckpoint == true || !features.schedules.dispatching.isEmpty
+        features.stop()
         quitting = true
-        sends?.sendPendingNow()
+        mail?.sendPendingNow()
         var replied = false
-        let reply = {
+        var deadline: Timer?
+        let reply: @MainActor (Bool) -> Void = { [self] saved in
             guard !replied else { return }
             replied = true
-            sender.reply(toApplicationShouldTerminate: true)
+            deadline?.invalidate()
+            deadline = nil
+            // Never authorize an older revision, even if the timeout wins during a save.
+            let ready = saved && mail?.needsQuitCheckpoint != true && features.schedules.dispatching.isEmpty
+            sender.reply(toApplicationShouldTerminate: ready)
+            if !ready {
+                quitting = false
+                model.clipboard.resumeAfterCancelledQuit()
+                if let mail {
+                    features.start(model: mail)
+                    mail.banner = "Mail is still sending or has unsaved changes. Check Mail before quitting."
+                    showMail()
+                }
+            }
         }
         let modes: [RunLoop.Mode] = [.common, .modalPanel, .default]
         Task { @MainActor in
-            await model.clipboard.prepareForQuit()
-            await sends?.finishSends()
-            await drafts?.finishDraftCheckpoint()
-            await MailFeatureCenter.shared.schedules.waitForDispatches()
-            RunLoop.main.perform(inModes: modes) { MainActor.assumeIsolated { reply() } }
+            if mail?.sending == true { await mail?.finishSends() }
+            await features.schedules.waitForDispatches()
+            guard !replied else { return }
+            let saved = await mail?.prepareMailForQuit() ?? true
+            guard !replied else { return }
+            if saved { await model.clipboard.prepareForQuit() }
+            RunLoop.main.perform(inModes: modes) { MainActor.assumeIsolated { reply(saved) } }
         }
-        let timer = Timer(timeInterval: sends == nil && drafts == nil && !scheduled ? 2 : 90, repeats: false) { _ in MainActor.assumeIsolated { reply() } }
+        let timer = Timer(timeInterval: pending ? 90 : 2, repeats: false) { _ in
+            MainActor.assumeIsolated { reply(true) }
+        }
+        deadline = timer
         for mode in modes { RunLoop.main.add(timer, forMode: mode) }
         return .terminateLater
     }

@@ -2,27 +2,23 @@ import Foundation
 import LauncherCore
 
 extension MailModel {
-    /// Schedules one coalesced draft save. The value snapshot is captured on MainActor before the
-    /// debounce sleep, so a later edit cannot be accidentally written by an older task.
+    /// Coalesce typing, but checkpoint even during a long uninterrupted burst. Take the latest
+    /// snapshot when the timer fires, not a fresh copy of the entire journal for every key.
     func persistComposition() {
-        guard let store = draftStore else { return }
-        let snapshot = compositionSnapshot()
+        guard draftStore != nil else { return }
+        compositionRevision &+= 1
+        guard persistenceProblem == nil else { return }
+        let now = ContinuousClock.now
+        let deadline = autosaveDeadline ?? now.advanced(by: .seconds(2))
+        autosaveDeadline = deadline
         persistenceWork?.cancel()
         persistenceWork = Task { @MainActor [weak self] in
             do {
-                try await Task.sleep(nanoseconds: 350_000_000)
-                guard !Task.isCancelled else { return }
-                try await store.saveAsync(snapshot)
-                // A canceled autosave may have been admitted to the writer before a forced send
-                // checkpoint. Its write remains ordered, but it must not report a late error.
-                guard !Task.isCancelled else { return }
-            } catch is CancellationError {
-                return
-            } catch {
+                try await Task.sleep(until: min(deadline, now.advanced(by: .milliseconds(250))), clock: .continuous)
                 guard !Task.isCancelled, let self else { return }
-                self.persistenceProblem = "Your mail drafts could not be saved: " + error.localizedDescription
-                self.banner = self.persistenceProblem
-            }
+                self.persistenceWork = nil
+                try await self.saveCompositionAsync()
+            } catch { /* saveCompositionAsync reports the failure; cancellation is quiet. */ }
         }
     }
 
@@ -32,11 +28,42 @@ extension MailModel {
     func saveCompositionAsync(to store: MailDraftStore? = nil) async throws {
         persistenceWork?.cancel()
         persistenceWork = nil
+        autosaveDeadline = nil
         guard let store = store ?? draftStore else { return }
         // A failed load must not overwrite the unread file with a new empty snapshot.
         if let persistenceProblem { throw LauncherError(persistenceProblem) }
         let snapshot = compositionSnapshot()
-        try await store.saveAsync(snapshot)
+        let revision = compositionRevision
+        do {
+            try await store.saveAsync(snapshot)
+            if store === draftStore, revision == compositionRevision {
+                savedCompositionRevision = revision
+                if draftWriteError != nil { draftWriteError = nil }
+            }
+        } catch {
+            if store === draftStore, revision == compositionRevision, !(error is CancellationError) {
+                draftWriteError = error.localizedDescription
+            }
+            throw error
+        }
+    }
+
+    var needsQuitCheckpoint: Bool {
+        savingDraft || sending || (draftStore != nil && savedCompositionRevision != compositionRevision)
+    }
+
+    /// Flush the open editor too, including edits made while a preceding write was in flight.
+    /// An unsuccessful or obsolete write cannot authorize termination.
+    func prepareMailForQuit() async -> Bool {
+        await finishDraftCheckpoint()
+        guard needsQuitCheckpoint else { return true }
+        do {
+            try await saveCompositionAsync()
+            return !needsQuitCheckpoint
+        } catch {
+            banner = "Mail could not save your changes. " + error.localizedDescription
+            return false
+        }
     }
 
     /// Synchronous save retained for deterministic startup and existing non-async callers. New
@@ -56,6 +83,11 @@ extension MailModel {
     func recordDelivery(_ draft: Draft, state: MailDelivery.State, note: String? = nil) {
         if let index = deliveries.firstIndex(where: { $0.id == draft.id }) {
             deliveries[index].state = state; deliveries[index].note = note
+            if state == .queued {
+                deliveries[index].subject = draft.subject
+                deliveries[index].recipient = draft.to
+                deliveries[index].date = Date()
+            }
             deliveries[index].draft = [.sent, .sentCopyPending, .appleMailQueued, .undone].contains(state) ? nil : draft
         } else {
             deliveries.append(.init(id: draft.id, draft: [.sent, .sentCopyPending, .appleMailQueued, .undone].contains(state) ? nil : draft, subject: draft.subject, recipient: draft.to,
@@ -76,8 +108,10 @@ extension MailModel {
     /// set aside, or saved), so edits made after the failed send stay; the copy the send kept is
     /// used only when there is no other. Allow Resend applies to that newest copy.
     func restoreDelivery(_ delivery: MailDelivery, allowResend: Bool = false) {
-        guard [.failed, .uncertain].contains(delivery.state), delivery.state != .uncertain || allowResend,
-              let kept = delivery.draft else { return }
+        guard let current = deliveries.first(where: { $0.id == delivery.id }),
+              current.date == delivery.date, current.state == delivery.state,
+              [.failed, .uncertain].contains(current.state), current.state != .uncertain || allowResend,
+              let kept = current.draft else { return }
         var recovered = latestLocalDraft(delivery.id) ?? kept
         if allowResend { recovered.uncertainSend = false }
         if draft?.id == recovered.id {

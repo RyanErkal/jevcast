@@ -5,7 +5,14 @@ import SwiftUI
 @MainActor
 protocol DictationOverlaying: AnyObject {
     func show(_ phase: DictationOverlay.Phase)
+    func preview(_ text: String?, level: Float?)
+    func offerCopy(_ text: String, message: String)
     func hide()
+}
+
+extension DictationOverlaying {
+    func preview(_ text: String?, level: Float?) {}
+    func offerCopy(_ text: String, message: String) { show(.message(message)) }
 }
 
 /// A small pill near the bottom of the screen while dictation records or transcribes.
@@ -18,7 +25,12 @@ final class DictationOverlay: DictationOverlaying {
         case message(String)
         case error(String)
     }
-    private final class State: ObservableObject { @Published var phase: Phase = .recording }
+    private final class State: ObservableObject {
+        @Published var phase: Phase = .recording
+        @Published var partial = ""
+        @Published var level: Float = 0
+        @Published var copy: (() -> Void)?
+    }
     private let state = State()
     private var panel: NSPanel?
     private var hosting: NSHostingView<Pill>?
@@ -26,9 +38,11 @@ final class DictationOverlay: DictationOverlaying {
 
     func show(_ phase: Phase) {
         hideTask?.cancel()
+        state.partial = ""; state.level = 0; state.copy = nil
         state.phase = phase
         let panel = self.panel ?? makePanel()
         self.panel = panel
+        panel.ignoresMouseEvents = true
         resize(panel)
         position(panel)
         panel.orderFrontRegardless()
@@ -43,9 +57,40 @@ final class DictationOverlay: DictationOverlaying {
         }
     }
 
+    func preview(_ text: String?, level: Float?) {
+        guard state.phase == .recording else { return }
+        if let level { state.level = level }
+        if let text, let panel {
+            state.partial = String(text.suffix(100))
+            resize(panel)
+            position(panel)
+        }
+    }
+
+    func offerCopy(_ text: String, message: String) {
+        show(.message(message))
+        hideTask?.cancel()
+        state.copy = { [weak self] in
+            copyText(text)
+            self?.show(.message("Copied."))
+        }
+        if let panel {
+            panel.ignoresMouseEvents = false
+            resize(panel)
+            position(panel)
+        }
+        hideTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.hide()
+        }
+    }
+
     func hide() {
         hideTask?.cancel()
         panel?.orderOut(nil)
+        state.copy = nil
+        state.partial = ""
     }
 
     private func makePanel() -> NSPanel {
@@ -88,11 +133,21 @@ final class DictationOverlay: DictationOverlaying {
         var body: some View {
             HStack(spacing: 8) {
                 Image(systemName: symbol).foregroundStyle(tint)
+                if state.phase == .recording {
+                    HStack(spacing: 2) {
+                        ForEach(0..<5) { index in
+                            Capsule().fill(Color.red.opacity(Float(index) < state.level * 5 ? 1 : 0.2))
+                                .frame(width: 3, height: CGFloat(5 + index * 3))
+                        }
+                    }.accessibilityLabel("Microphone level")
+                }
                 Text(text)
                     .font(.callout)
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 420)
+                if let copy = state.copy { Button("Copy", action: copy).controlSize(.small) }
             }
             .padding(.horizontal, 14).padding(.vertical, 8)
             .frame(minWidth: 140, maxWidth: 560, minHeight: 36)
@@ -116,7 +171,7 @@ final class DictationOverlay: DictationOverlaying {
         }
         private var text: String {
             switch state.phase {
-            case .recording: return "Listening…"
+            case .recording: return state.partial.isEmpty ? "Listening…" : state.partial
             case .transcribing: return "Transcribing…"
             case .status(let text), .message(let text), .error(let text): return text
             }

@@ -41,6 +41,10 @@ struct MailRowMenuContent: View {
         let name = action.title(unread: model.rowsHaveUnread(ids), flagged: model.rowsAreFlagged(ids),
                                 junk: context.roles == [.junk], sender: sender)
         if action == .delete, ids.count > 1 { return "Delete \(ids.count) Conversations" }
+        if action == .delete, let id = ids.first, let thread = model.conversation(row: id),
+           thread.messages.count > 1, model.actionBox(thread.latest.summary)?.role != .trash {
+            return "Delete \(thread.messages.count) Loaded Messages"
+        }
         return name
     }
 }

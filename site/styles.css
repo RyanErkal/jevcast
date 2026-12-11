@@ -1307,7 +1307,7 @@ kbd {
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 920px) {
   .top-nav a:not(.top-github) {
     display: none;
   }
@@ -1373,6 +1373,46 @@ kbd {
   margin: 0;
   padding-left: 1.1rem;
   color: var(--graphite);
+}
+
+.speech-example {
+  margin: 0;
+  padding: clamp(22px, 4vw, 48px);
+  background: var(--screen);
+  border-radius: var(--panel-radius);
+  color: var(--key-legend);
+  box-shadow: 0 24px 48px -24px rgb(19 21 24 / 0.5);
+}
+
+.speech-example figcaption {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.875rem;
+}
+
+.speech-example figcaption span {
+  margin-left: auto;
+  color: var(--key-muted);
+}
+
+.speech-example blockquote {
+  margin: 1em 0;
+  font: 560 clamp(1.65rem, 3vw, 2.5rem)/1.15 var(--font-display);
+  letter-spacing: -0.025em;
+}
+
+.speech-example blockquote::after {
+  content: "";
+  border-right: 3px solid #60a5fa;
+  margin-left: 3px;
+}
+
+.speech-example p {
+  margin: 0;
+  color: #cdd1d7;
+  font-size: 0.95rem;
 }
 
 .auto-shot {

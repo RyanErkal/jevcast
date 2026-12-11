@@ -10,8 +10,31 @@ struct WritableCalendar: Identifiable, Equatable {
     let color: Color
 }
 
+/// An EventKit write has no If-Match. Compare the precise occurrence, known revision,
+/// guest state and changed fields immediately before a reverse write.
+struct CalendarLocalVersion: Equatable, Codable, Sendable {
+    let id: String
+    let calendarID: String
+    let start: Date
+    let end: Date
+    let modified: Date?
+    let title: String
+    let location: String
+    let notes: String
+    let hasGuests: Bool
+    let recurring: Bool
+
+    static func read(_ event: EKEvent) -> Self? {
+        guard let id = event.eventIdentifier, let calendarID = event.calendar?.calendarIdentifier,
+              let start = event.startDate, let end = event.endDate else { return nil }
+        return Self(id: id, calendarID: calendarID, start: start, end: end,
+                    modified: event.lastModifiedDate, title: event.title ?? "", location: event.location ?? "",
+                    notes: event.notes ?? "", hasGuests: event.hasAttendees, recurring: event.hasRecurrenceRules)
+    }
+}
+
 /// The open editor: a new event, or a change to the event with `eventID`.
-struct CalendarEditing: Equatable {
+struct CalendarEditing: Equatable, Codable {
     var draft: CalendarEventDraft
     /// Nil for a new event.
     var eventID: String?
@@ -20,7 +43,14 @@ struct CalendarEditing: Equatable {
     var recurring = false
     /// For a repeating event: this event only, or this and every later one.
     var future = false
-    var isNew: Bool { eventID == nil }
+    var google: GoogleCalendarTarget?
+    var original: CalendarEventDraft?
+    var canChangeGuests = true
+    var requestID = UUID()
+    var localVersion: CalendarLocalVersion?
+    var wholeSeries: Bool?
+    var replaceRecurrence: Bool?
+    var isNew: Bool { eventID == nil && google == nil }
 }
 
 /// Changes to events on this Mac's calendars. Tests use a fake; the app uses EventKit.
@@ -31,7 +61,18 @@ protocol CalendarWriting {
     /// True when the Mac allows Jevcast to change events. Asks once when the user has not answered.
     func allowed() async -> Bool
     func save(_ draft: CalendarEventDraft, eventID: String?, occurrence: Date?, future: Bool) throws
+    func saveChecked(_ draft: CalendarEventDraft, eventID: String?, occurrence: Date?, future: Bool,
+                     expected: CalendarLocalVersion?) throws -> CalendarLocalVersion?
     func delete(eventID: String, occurrence: Date?, future: Bool) throws
+}
+
+extension CalendarWriting {
+    func saveChecked(_ draft: CalendarEventDraft, eventID: String?, occurrence: Date?, future: Bool,
+                     expected: CalendarLocalVersion?) throws -> CalendarLocalVersion? {
+        guard expected == nil else { throw CalendarWriteError.missing }
+        try save(draft, eventID: eventID, occurrence: occurrence, future: future)
+        return nil
+    }
 }
 
 enum CalendarWriteError: LocalizedError {
@@ -71,14 +112,21 @@ struct EventKitCalendarWriter: CalendarWriting {
     }
 
     func save(_ draft: CalendarEventDraft, eventID: String?, occurrence: Date?, future: Bool) throws {
+        _ = try saveChecked(draft, eventID: eventID, occurrence: occurrence, future: future, expected: nil)
+    }
+
+    func saveChecked(_ draft: CalendarEventDraft, eventID: String?, occurrence: Date?, future: Bool,
+                     expected: CalendarLocalVersion?) throws -> CalendarLocalVersion? {
         guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { throw CalendarWriteError.noAccess }
         let event: EKEvent
         if let eventID {
             guard let found = find(eventID, occurrence: occurrence) else { throw CalendarWriteError.missing }
-            guard found.calendar?.allowsContentModifications == true else { throw CalendarWriteError.readOnly }
+            guard let expected, CalendarLocalVersion.read(found) == expected else { throw CalendarWriteError.missing }
+            guard found.calendar?.allowsContentModifications == true, found.organizer == nil || found.organizer?.isCurrentUser == true else { throw CalendarWriteError.readOnly }
             event = found
         } else { event = EKEvent(eventStore: store) }
-        if let id = draft.calendarID, let calendar = store.calendar(withIdentifier: id), calendar.allowsContentModifications {
+        if let id = draft.calendarID {
+            guard let calendar = store.calendar(withIdentifier: id), calendar.allowsContentModifications else { throw CalendarWriteError.noCalendar }
             if event.calendar?.calendarIdentifier != id { event.calendar = calendar }
         } else if event.calendar == nil {
             guard let fallback = defaultCalendarID.flatMap(store.calendar(withIdentifier:)) else { throw CalendarWriteError.noCalendar }
@@ -87,12 +135,29 @@ struct EventKitCalendarWriter: CalendarWriting {
         let times = draft.storedTimes()
         event.title = draft.trimmedTitle
         event.isAllDay = draft.allDay
+        if !draft.allDay { event.timeZone = TimeZone(identifier: draft.timeZoneID) }
+        if let minutes = draft.reminderMinutes {
+            event.alarms = minutes < 0 ? [] : [EKAlarm(relativeOffset: -Double(minutes) * 60)]
+        }
+        if (eventID == nil || future), draft.repeatEvery != .never {
+            let frequency: EKRecurrenceFrequency
+            switch draft.repeatEvery {
+            case .daily: frequency = .daily
+            case .weekly: frequency = .weekly
+            case .monthly: frequency = .monthly
+            case .yearly: frequency = .yearly
+            case .never: throw CalendarWriteError.missing
+            }
+            event.recurrenceRules = [EKRecurrenceRule(recurrenceWith: frequency, interval: draft.repeatInterval,
+                                                      end: draft.repeatCount.map { EKRecurrenceEnd(occurrenceCount: $0) })]
+        }
         event.startDate = times.start
         // EventKit's all-day end is the last day itself, not the day after.
         event.endDate = draft.allDay ? times.end.addingTimeInterval(-1) : times.end
         event.location = draft.location.isEmpty ? nil : draft.location
         event.notes = draft.notes.isEmpty ? nil : draft.notes
         try store.save(event, span: future ? .futureEvents : .thisEvent, commit: true)
+        return CalendarLocalVersion.read(event)
     }
 
     func delete(eventID: String, occurrence: Date?, future: Bool) throws {

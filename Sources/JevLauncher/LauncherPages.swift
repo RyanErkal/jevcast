@@ -153,6 +153,10 @@ extension LauncherModel {
     func viewRow(_ view: ViewID, detail: String, score: Double, configure: ((LauncherPage) -> Void)? = nil) -> LauncherResult? {
         guard makePage != nil else { return nil }
         let open = Verb(title: "Open " + view.title, after: .keepOpen) { [weak self] in
+            if (view == .mail || view == .calendar), let open = self?.openView {
+                open(view.rawValue)
+                return nil
+            }
             self?.showView(view)
             if let page = self?.page, page.id == view { configure?(page) }
             return nil
@@ -177,6 +181,14 @@ extension LauncherModel {
     /// Routes a key while a view shows. Returns true when the view used it.
     func handleViewKey(_ event: NSEvent) -> Bool {
         guard let page else { return false }
+        return PageKeys.handle(event, page: page, query: query, leaveView: leaveView)
+    }
+}
+
+/// Both window types must treat editing, repeats and destructive shortcuts identically.
+@MainActor
+enum PageKeys {
+    static func handle(_ event: NSEvent, page: LauncherPage, query: String, leaveView: () -> Void) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .control, .option])
         if flags == .command, event.keyCode == 31 { // ⌘O
             if page.canPopOut { page.popOut() }

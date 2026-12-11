@@ -27,13 +27,26 @@ final class CalendarPage: ObservableObject, LauncherPage {
         var webURL: URL?
         var localID: String?
         var timeZone: String?
-        /// True when Jevcast can change or delete the event: it is on a calendar of this Mac that
-        /// allows changes, and you are its organizer or it has no guests.
+        /// True for an editable Mac event or a Google event the connected organizer can change.
         var editable = false
         var recurring = false
         var calendarID: String?
         /// Your own answer to an invitation: accepted, declined, tentative, or needsAction.
         var myResponse: String?
+        var uid: String?
+        var organizerEmail: String?
+        var accountEmail: String?
+        var googleTarget: GoogleCalendarTarget?
+        var guestEmails: [String]?
+        var free = false
+        var accountID: UUID?
+        var localVersion: CalendarLocalVersion?
+        var seriesID: String?
+
+        var invitation: CalendarInvitationReference? {
+            guard let uid, !uid.isEmpty else { return nil }
+            return .init(uid: uid, start: start, title: title, organizer: organizerEmail, accountEmail: accountEmail)
+        }
     }
 
     let id = ViewID.calendar
@@ -53,7 +66,7 @@ final class CalendarPage: ObservableObject, LauncherPage {
     private let hideLauncher: () -> Void
     private let openSignIn: @MainActor (GoogleCalendarAccount) -> Void
     /// Opens Mail with a search, for answering an invitation where the invitation is.
-    let openMail: ((String) -> Void)?
+    let openMail: ((CalendarInvitationReference) -> Void)?
     let writer: CalendarWriting?
     /// Any day inside the month or week on screen.
     @Published private(set) var anchor = Date()
@@ -62,7 +75,11 @@ final class CalendarPage: ObservableObject, LauncherPage {
     @Published private(set) var byDay: [Date: [Event]] = [:]
     @Published private(set) var problem: SourceProblem?
     /// The open event editor, for a new event or a change.
-    @Published var editing: CalendarEditing?
+    @Published var editing: CalendarEditing? { didSet { recovery?.checkpoint(editing) } }
+    @Published var saving = false
+    @Published var undoChange: CalendarUndo?
+    var hasUnsavedChanges: Bool { editing != nil || saving }
+    private let recovery: CalendarDraftRecovery?
     /// An event waiting for Delete to be confirmed.
     @Published var deleting: Event?
     @Published var editProblem: String?
@@ -71,6 +88,8 @@ final class CalendarPage: ObservableObject, LauncherPage {
     private var work: Task<Void, Never>?
     private var fetchTask: Task<[Event], Never>?
     private var changeObserver: NSObjectProtocol?
+    private var accountObserver: NSObjectProtocol?
+    private var refreshTask: Task<Void, Never>?
     private var changeWork: Task<Void, Never>?
     /// Fetched windows, newest last, kept across openings so the view shows at once. Each window covers
     /// the month on screen and the months either side, so ↑ and ↓ and a week inside it need no fetch.
@@ -88,10 +107,11 @@ final class CalendarPage: ObservableObject, LauncherPage {
     init(list: SourcePage, readsEvents: Bool, google: GoogleCalendarAccount? = nil, defaults: UserDefaults? = nil,
          hideLauncher: @escaping () -> Void = {},
          openSignIn: @escaping @MainActor (GoogleCalendarAccount) -> Void = { CalendarGoogleSignInWindow.shared.show(account: $0) },
-         accounts: GoogleCalendarAccounts? = nil, writer: CalendarWriting? = nil, openMail: ((String) -> Void)? = nil) {
+         accounts: GoogleCalendarAccounts? = nil, writer: CalendarWriting? = nil, openMail: ((CalendarInvitationReference) -> Void)? = nil) {
         self.list = list; self.readsEvents = readsEvents
         self.google = google ?? (readsEvents ? .shared : nil)
         self.defaults = defaults ?? (readsEvents ? .standard : nil)
+        recovery = readsEvents && defaults == nil && google == nil && accounts == nil ? CalendarDraftRecovery() : nil
         // An injected account stands alone. The app's own account brings the further accounts with it.
         if let accounts { self.accounts = accounts }
         else if let google { self.accounts = GoogleCalendarAccounts(primary: google, defaults: nil, make: { _ in google }) }
@@ -137,7 +157,7 @@ final class CalendarPage: ObservableObject, LauncherPage {
     }
     func clearSelection() { selectedEvent = nil }
     func use(_ next: Source) {
-        source = next; selectedEvent = nil
+        source = next; selectedEvent = nil; undoChange = nil
         defaults?.set(next.rawValue, forKey: "calendarSource")
         events = []; byDay = [:]; problem = nil; errorMessage = nil; notice = nil
         if next == .mac, mode == .list, !listOpened { listOpened = true; list.opened() }
@@ -148,7 +168,7 @@ final class CalendarPage: ObservableObject, LauncherPage {
         Self.cache = []
         if connectedGoogle.isEmpty { use(.mac) } else { load() }
     }
-    func refresh() { Self.cache = []; load(refreshGoogle: true) }
+    func refresh() { load(refreshGoogle: true) }
     func showDay(_ day: Date) { anchor = day; setStoredMode(.day); selectedEvent = nil; load() }
     private func setStoredMode(_ next: Mode) {
         mode = next
@@ -169,13 +189,35 @@ final class CalendarPage: ObservableObject, LauncherPage {
     }
 
     func opened() {
-        // The view you last used comes back. Calendar always opens on today.
+        // Follow today until the user navigates away from it.
         mode = defaults?.string(forKey: "calendarMode").flatMap(Mode.init(rawValue:)) ?? .threeDays
-        anchor = Date(); listOpened = false; selectedEvent = nil; editing = nil; deleting = nil; editProblem = nil
+        anchor = (defaults?.object(forKey: "calendarAnchor") as? Date) ?? Date()
+        listOpened = false; selectedEvent = nil; deleting = nil; editProblem = nil
+        if let restored = recovery?.restore() {
+            editing = restored
+            editProblem = "Recovered an unfinished event. Check the calendar for changes before saving."
+            anchor = restored.draft.start
+            if mode == .list && source == .mac { setStoredMode(.day) }
+        }
         accounts?.prune()
         if mode == .list, source == .mac { listOpened = true; list.opened() }
         if readsEvents { Self.watchStore() }
         load()
+        if readsEvents {
+            accountObserver = NotificationCenter.default.addObserver(forName: GoogleCalendarAccount.connectionChanged, object: nil, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    guard let self, let account = note.object as? GoogleCalendarAccount, self.googleAccounts.contains(where: { $0 === account }) else { return }
+                    if account.connected { self.use(self.source == .all ? .all : .google) }
+                }
+            }
+            refreshTask = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(120))
+                    guard !Task.isCancelled, let self else { return }
+                    if self.usesGoogle && !self.loading && !self.saving { self.load() }
+                }
+            }
+        }
         // Changes made in Calendar show while the view is open. A burst of changes reloads once.
         changeObserver = NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -190,8 +232,12 @@ final class CalendarPage: ObservableObject, LauncherPage {
         }
     }
     func closed(handingOff: Bool) {
+        undoChange = nil
         if listOpened { list.closed(handingOff: handingOff) }
         work?.cancel(); fetchTask?.cancel(); changeWork?.cancel()
+        refreshTask?.cancel(); refreshTask = nil
+        if let accountObserver { NotificationCenter.default.removeObserver(accountObserver) }
+        accountObserver = nil
         loading = false
         if let changeObserver { NotificationCenter.default.removeObserver(changeObserver) }
         changeObserver = nil
@@ -205,7 +251,7 @@ final class CalendarPage: ObservableObject, LauncherPage {
     }
 
     func handle(_ key: PageKey) -> Bool {
-        if deleting != nil { return true }
+        if deleting != nil || hasUnsavedChanges { return true }
         switch (mode, key) {
         case (_, .left): cycle(-1); return true
         case (_, .right): cycle(1); return true
@@ -228,7 +274,7 @@ final class CalendarPage: ObservableObject, LauncherPage {
     }
     /// ⌘N writes a new event, ⌘E changes the selected one, and ⌘T returns to today.
     func handleEvent(_ event: NSEvent) -> Bool {
-        guard editing == nil, deleting == nil, mode != .list || source != .mac else { return false }
+        guard !hasUnsavedChanges, deleting == nil, mode != .list || source != .mac else { return false }
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         guard flags == .command, let key = event.charactersIgnoringModifiers?.lowercased() else { return false }
         switch key {
@@ -343,11 +389,13 @@ final class CalendarPage: ObservableObject, LauncherPage {
 
     private var cacheKey: String {
         // The account object is part of the key, so two accounts never share fetched events.
-        let google = usesGoogle ? connectedGoogle.map { "\(ObjectIdentifier($0).hashValue)=" + $0.enabledIDs.sorted().joined(separator: ",") }.joined(separator: ";") : ""
+        let google = usesGoogle ? connectedGoogle.map { $0.identity.uuidString + "=" + $0.enabledIDs.sorted().map { Data($0.utf8).base64EncodedString() }.joined(separator: ",") }.joined(separator: ";") : ""
         return source.rawValue + "|" + google
     }
 
     private func load(refreshGoogle: Bool = false) {
+        if calendar.isDateInToday(anchor) { defaults?.removeObject(forKey: "calendarAnchor") }
+        else { defaults?.set(anchor, forKey: "calendarAnchor") }
         work?.cancel(); fetchTask?.cancel(); loading = false
         errorMessage = nil; problem = nil
         guard mode != .list || source != .mac else { return }
@@ -378,7 +426,10 @@ final class CalendarPage: ObservableObject, LauncherPage {
         work = Task { @MainActor [weak self] in
             var found = await macTask?.value ?? []
             var failure: String?
-            let sameAsMac = Set(found.map(Self.duplicateKey))
+            if shown == nil && !found.isEmpty && !Task.isCancelled {
+                self?.events = found.filter { $0.start < range.end && $0.end > range.start }
+                self?.group()
+            }
             await withTaskGroup(of: (Int, Result<[Event], Error>).self) { group in
                 for (index, account) in google.enumerated() {
                     group.addTask { @MainActor in
@@ -390,11 +441,16 @@ final class CalendarPage: ObservableObject, LauncherPage {
                 for await (index, result) in group {
                     switch result {
                     case .success(let events): parts.append((index, events))
-                    case .failure(let error): if !(error is CancellationError) { failure = error.localizedDescription }
+                    case .failure(let error):
+                        if !(error is CancellationError) {
+                            failure = error.localizedDescription
+                            let account = google[index]
+                            let old = (shown ?? []).filter { $0.accountID == account.identity }
+                            parts.append((index, old))
+                        }
                     }
                 }
-                // The copy on this Mac wins over the same event read from Google, because it can be changed here.
-                for (_, events) in parts.sorted(by: { $0.0 < $1.0 }) { found += events.filter { !sameAsMac.contains(Self.duplicateKey($0)) } }
+                found = Self.merged(local: found, google: parts.sorted(by: { $0.0 < $1.0 }).flatMap { $0.1 })
             }
             guard !Task.isCancelled, let self else { return }
             self.loading = false
@@ -405,15 +461,28 @@ final class CalendarPage: ObservableObject, LauncherPage {
             self.notice = failure
             found.sort { ($0.allDay ? 0 : 1, $0.start, $0.id) < ($1.allDay ? 0 : 1, $1.start, $1.id) }
             // A failed source keeps its last good events on screen and is tried again at the next step.
-            if failure == nil { Self.store(window, found, key: key) }
-            else if shown != nil { return }
-            let visible = failure == nil ? Self.cached(range, key: key) ?? found : found.filter { $0.start < range.end && $0.end > range.start }
+            if failure == nil { Self.store(window, found, key: self.cacheKey) }
+            let visible = found.filter { $0.start < range.end && ($0.end > range.start || $0.start >= range.start) }
             self.events = visible; self.group()
         }
     }
-    /// One event read twice: from this Mac's calendar and from Google directly.
-    nonisolated private static func duplicateKey(_ event: Event) -> String {
-        "\(event.title)|\(event.start.timeIntervalSince1970)|\(event.end.timeIntervalSince1970)|\(event.allDay)"
+    /// Only merge the same iCalendar occurrence. Titles are never event identifiers.
+    nonisolated static func merged(local: [Event], google: [Event]) -> [Event] {
+        struct Occurrence: Hashable { let uid: String; let start: Date }
+        func key(_ event: Event) -> Occurrence? {
+            guard let uid = event.uid, !uid.isEmpty else { return nil }
+            return Occurrence(uid: uid, start: event.start)
+        }
+        var result = local, indexes: [Occurrence: Int] = [:]
+        for (index, event) in local.enumerated() {
+            if let id = key(event) { indexes[id] = index }
+        }
+        for event in google {
+            if let id = key(event), let index = indexes.removeValue(forKey: id) {
+                if event.editable || (event.googleTarget != nil && !result[index].editable) { result[index] = event }
+            } else { result.append(event) }
+        }
+        return result
     }
     /// The month on screen with a month either side, in whole weeks.
     private func fetchWindow(covering range: DateInterval) -> DateInterval {
@@ -470,7 +539,10 @@ final class CalendarPage: ObservableObject, LauncherPage {
                          editable: event.eventIdentifier != nil && event.calendar?.allowsContentModifications == true
                              && (event.organizer == nil || event.organizer?.isCurrentUser == true),
                          recurring: event.hasRecurrenceRules, calendarID: event.calendar?.calendarIdentifier,
-                         myResponse: (event.attendees ?? []).first(where: \.isCurrentUser).map { Self.response($0.participantStatus) })
+                         myResponse: (event.attendees ?? []).first(where: \.isCurrentUser).map { Self.response($0.participantStatus) },
+                         uid: event.calendarItemExternalIdentifier,
+                         organizerEmail: event.organizer.flatMap { $0.url.scheme == "mailto" ? String($0.url.absoluteString.dropFirst(7)) : nil },
+                         free: event.availability == .free, localVersion: CalendarLocalVersion.read(event))
         }
     }
     /// The calendar's own colour. `cgColor` keeps it in its colour space; a missing or
@@ -524,13 +596,20 @@ final class CalendarPage: ObservableObject, LauncherPage {
     static func googleEvents(_ account: GoogleCalendarAccount, _ range: DateInterval, refreshCalendars: Bool) async throws -> [Event] {
         let found = try await account.load(range, refreshCalendars: refreshCalendars)
         let calendars = Dictionary(account.calendars.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let prefix = account.slot.isEmpty ? "" : account.slot + ":"
+        let prefix = account.identity.uuidString + ":"
         return found.map { event in
             let info = calendars[event.calendarID]
+            let target = account.canEdit(event.calendarID) ? event.etag.map {
+                GoogleCalendarTarget(calendarID: event.calendarID, eventID: event.resourceID, etag: $0)
+            } : nil
             return Event(id: prefix + event.id, title: event.title, start: event.start, end: event.end, allDay: event.allDay,
                 color: googleColor(info?.backgroundColor), notes: event.notes, location: event.location, calendarName: info?.summary ?? "Google Calendar",
                 organizer: event.organizer, guests: event.guests, attachments: event.attachments, meetingURL: event.meetingURL, webURL: event.webURL,
-                timeZone: event.timeZone, myResponse: event.myResponse)
+                timeZone: event.timeZone, editable: target != nil && event.isOrganizer, recurring: event.recurring,
+                calendarID: account.destination(event.calendarID), myResponse: event.isOrganizer ? nil : event.myResponse,
+                uid: event.uid, organizerEmail: event.organizerEmail, accountEmail: event.myEmail,
+                googleTarget: target, guestEmails: event.guestEmails, free: event.free, accountID: account.identity,
+                seriesID: event.seriesID)
         }
     }
 

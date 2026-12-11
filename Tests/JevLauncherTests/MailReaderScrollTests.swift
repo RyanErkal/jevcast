@@ -152,6 +152,27 @@ final class MailReaderScrollTests: XCTestCase {
         XCTAssertTrue(scroll.webPageReady, "Once the reply has committed, Space pages")
     }
 
+    func testWebProcessFailureOffersOneManualRetryAndStopsSpace() throws {
+        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 320, height: 300))
+        let coordinator = MailHTMLView.Coordinator()
+        let scroll = MailReaderScroll()
+        scroll.attach(web)
+        scroll.documentReady(web, document: scroll.document)
+        let first = MailHTMLView.DocumentKey(id: 9, html: "first", images: [:], remote: false, fitsWidth: true)
+        _ = coordinator.state.change(to: first, mark: nil)
+        coordinator.loading(nil, scroll: scroll, document: scroll.document, hasContent: true, in: web)
+        coordinator.webViewWebContentProcessDidTerminate(web)
+        coordinator.webViewWebContentProcessDidTerminate(web)
+        XCTAssertTrue(coordinator.showingFailure)
+        XCTAssertFalse(scroll.webPageReady)
+        XCTAssertEqual(web.subviews.compactMap { $0 as? NSButton }.filter { $0.title == "Reload Message" }.count, 1)
+        let updated = MailHTMLView.DocumentKey(id: 9, html: "latest", images: [:], remote: false, fitsWidth: true)
+        let change = try XCTUnwrap(coordinator.state.change(to: updated, mark: nil))
+        coordinator.display(web, scroll: scroll, hasContent: true, hide: change.hides)
+        XCTAssertTrue(coordinator.showingFailure, "An incoming reply must not restart a failed page.")
+        XCTAssertFalse(web.isLoading)
+    }
+
     /// A document that never commits leaves the previous message in the view. It stays hidden and
     /// a short line says the message could not be shown.
     func testAFailedLoadNeverShowsThePreviousMessage() async throws {

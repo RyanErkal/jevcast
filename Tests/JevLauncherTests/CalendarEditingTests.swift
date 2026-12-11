@@ -9,6 +9,7 @@ private final class FakeCalendarWriter: CalendarWriting {
     var saved: [(draft: CalendarEventDraft, eventID: String?, occurrence: Date?, future: Bool)] = []
     var deleted: [(eventID: String, occurrence: Date?, future: Bool)] = []
     var failure: Error?
+    var version: CalendarLocalVersion?
     func calendars() -> [WritableCalendar] { [WritableCalendar(id: "work", title: "Work", account: "iCloud", color: .blue),
                                               WritableCalendar(id: "home", title: "Home", account: "iCloud", color: .green)] }
     var defaultCalendarID: String? { "work" }
@@ -16,6 +17,16 @@ private final class FakeCalendarWriter: CalendarWriting {
     func save(_ draft: CalendarEventDraft, eventID: String?, occurrence: Date?, future: Bool) throws {
         if let failure { throw failure }
         saved.append((draft, eventID, occurrence, future))
+    }
+    func saveChecked(_ draft: CalendarEventDraft, eventID: String?, occurrence: Date?, future: Bool,
+                     expected: CalendarLocalVersion?) throws -> CalendarLocalVersion? {
+        guard version == expected else { throw CalendarWriteError.missing }
+        try save(draft, eventID: eventID, occurrence: occurrence, future: future)
+        guard let expected else { return nil }
+        version = .init(id: expected.id, calendarID: expected.calendarID, start: draft.start, end: draft.end,
+                        modified: Date(), title: draft.title, location: draft.location, notes: draft.notes,
+                        hasGuests: expected.hasGuests, recurring: expected.recurring)
+        return version
     }
     func delete(eventID: String, occurrence: Date?, future: Bool) throws {
         if let failure { throw failure }
@@ -41,7 +52,7 @@ final class CalendarEditingTests: XCTestCase {
     }
     override func tearDown() async throws { defaults.removePersistentDomain(forName: suite) }
 
-    private func page(_ writer: FakeCalendarWriter, openMail: ((String) -> Void)? = nil) -> CalendarPage {
+    private func page(_ writer: FakeCalendarWriter, openMail: ((CalendarInvitationReference) -> Void)? = nil) -> CalendarPage {
         let preferences = Preferences(defaults: defaults); preferences.voiceEnabled = false; preferences.jevEnabled = false
         let model = LauncherModel(preferences: preferences, catalogue: AppCatalogue(loadCache: false), keys: JevKeyCache(key: nil),
                                   clipboard: ClipboardHistory(pasteboard: EditingTestPasteboard()))
@@ -56,6 +67,115 @@ final class CalendarEditingTests: XCTestCase {
     }
 
     private func settle() async { for _ in 0..<5 { await Task.yield() }; try? await Task.sleep(nanoseconds: 20_000_000) }
+
+    func testUndoMoveResizeAndRefusalAfterExternalEdit() throws {
+        let writer = FakeCalendarWriter(), page = page(writer)
+        page.opened(); defer { page.closed(handingOff: false) }
+        var item = event("local", hour: 10)
+        writer.version = .init(id: "local", calendarID: "home", start: item.start, end: item.end,
+                               modified: Date(), title: item.title, location: item.location, notes: item.notes,
+                               hasGuests: false, recurring: false)
+        item.localVersion = writer.version
+        page.move(item, minutes: 30, days: 0)
+        XCTAssertNotNil(page.undoChange)
+        page.undoLastChange()
+        XCTAssertEqual(writer.saved.last?.draft.start, item.start)
+        XCTAssertEqual(writer.saved.count, 2)
+        XCTAssertNil(page.undoChange)
+        item.localVersion = writer.version
+        page.move(item, minutes: 15, days: 0, resizing: true)
+        XCTAssertEqual(writer.saved.last?.draft.start, item.start)
+        XCTAssertEqual(writer.saved.last?.draft.end, item.end.addingTimeInterval(900))
+        XCTAssertNotNil(page.undoChange)
+        writer.version = nil
+        page.undoLastChange()
+        XCTAssertEqual(writer.saved.count, 3)
+        XCTAssertEqual(page.editProblem, CalendarWriteError.missing.localizedDescription)
+    }
+
+    func testGuestMoveRequiresEditorAndIsNeverUndoneAutomatically() {
+        let writer = FakeCalendarWriter(), page = page(writer)
+        page.opened(); defer { page.closed(handingOff: false) }
+        var item = event("guest", hour: 10)
+        item.guests = [.init(name: "Sam", response: "accepted")]
+        writer.version = .init(id: "guest", calendarID: "home", start: item.start, end: item.end,
+                               modified: Date(), title: item.title, location: item.location, notes: item.notes,
+                               hasGuests: true, recurring: false)
+        item.localVersion = writer.version
+        page.move(item, minutes: 15, days: 0)
+        XCTAssertTrue(writer.saved.isEmpty)
+        XCTAssertNotNil(page.editing)
+        page.saveEdit()
+        XCTAssertNil(page.undoChange)
+        XCTAssertEqual(writer.saved.count, 1)
+    }
+
+    func testReplacingLocalRepeatRuleOnlyAffectsExplicitFutureScope() {
+        let writer = FakeCalendarWriter(), page = page(writer)
+        page.opened(); defer { page.closed(handingOff: false) }
+        let item = event("series", hour: 10, recurring: true)
+        page.beginEdit(item); page.editing?.replaceRecurrence = true; page.editing?.draft.repeatEvery = .weekly
+        page.saveEdit()
+        XCTAssertEqual(writer.saved.last?.draft.repeatEvery, CalendarRepeat.never)
+        page.beginEdit(item); page.editing?.future = true; page.editing?.replaceRecurrence = true
+        page.editing?.draft.repeatEvery = .weekly; page.editing?.draft.repeatInterval = 3
+        page.saveEdit()
+        XCTAssertEqual(writer.saved.last?.draft.repeatEvery, .weekly)
+        XCTAssertEqual(writer.saved.last?.draft.repeatInterval, 3)
+        XCTAssertEqual(writer.saved.last?.future, true)
+        XCTAssertNil(page.undoChange)
+    }
+
+    func testMergeUsesOnlyStableUIDAndOccurrenceNotTitle() {
+        var local = event("mac", hour: 10), other = event("google", hour: 10)
+        local.uid = "first"; other.uid = "second"
+        let sameTitle = CalendarPage.Event(id: "other", title: local.title, start: local.start, end: local.end, allDay: false, color: .blue)
+        XCTAssertEqual(CalendarPage.merged(local: [local], google: [sameTitle]).count, 2)
+        XCTAssertEqual(CalendarPage.merged(local: [local], google: [other]).count, 2)
+        other.uid = local.uid
+        XCTAssertEqual(CalendarPage.merged(local: [local], google: [other]).count, 1)
+        var later = event("later", hour: 11); later.uid = local.uid
+        XCTAssertEqual(CalendarPage.merged(local: [local], google: [later]).count, 2)
+    }
+
+    func testDateSurvivesClosingUntilTodayIsChosen() {
+        let writer = FakeCalendarWriter(), first = page(writer)
+        first.opened()
+        first.step(2)
+        let date = first.anchor
+        first.closed(handingOff: false)
+        let next = page(writer)
+        next.opened(); defer { next.closed(handingOff: false) }
+        XCTAssertEqual(next.anchor, date)
+        next.today()
+        XCTAssertNil(defaults.object(forKey: "calendarAnchor"))
+    }
+
+    func testUnfinishedEventRestoresWithoutNetworkAndClearsAfterCancel() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = CalendarDraftRecovery(folder: folder)
+        var edit = CalendarEditing(draft: .new(on: Date()))
+        edit.draft.title = "Meeting"; edit.draft.guests = "fixture@example.com"
+        store.checkpoint(edit)
+        XCTAssertEqual(store.restore(), edit)
+        let attributes = try FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent("unfinished.json").path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        store.checkpoint(nil); XCTAssertNil(store.restore())
+    }
+
+    func testReminderTimingAndDuplicateSuppression() {
+        var notices: [NotchAlert] = []
+        let center = CalendarAlertCenter(defaults: defaults, show: { notices.append($0) })
+        let first = event("a", hour: 10), second = event("b", hour: 10)
+        let now = first.start.addingTimeInterval(-600)
+        center.announce([first], now: now)
+        XCTAssertTrue(notices.isEmpty)
+        center.leadMinutes = 15
+        center.announce([first, second], now: now)
+        center.announce([first, second], now: now)
+        XCTAssertEqual(notices.count, 2)
+    }
 
     func testNewEventOpensTheEditorAndSavesToTheChosenCalendar() async {
         let writer = FakeCalendarWriter(), page = page(writer)

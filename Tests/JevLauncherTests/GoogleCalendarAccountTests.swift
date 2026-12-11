@@ -4,6 +4,36 @@ import XCTest
 @testable import JevLauncher
 
 final class GoogleCalendarAccountTests: XCTestCase {
+    @MainActor func testEditingRequiresExplicitConsentAndOriginalAccountIdentity() async throws {
+        let suite = "CalendarTests." + UUID().uuidString, defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let token = MailOAuthToken(accessToken: "fixture", refreshToken: "fixture", expiresAt: .distantFuture, clientID: "fixture.apps.googleusercontent.com")
+        let api = GoogleCalendarAPI { req in
+            let list = #"{"items":[{"id":"work","summary":"Work","accessRole":"owner"},{"id":"shared","summary":"Shared","accessRole":"reader"}]}"#
+            if req.httpMethod != "GET" { XCTAssertEqual(req.httpMethod, "DELETE") }
+            return (Data(list.utf8), HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        var read = 0, edit = 0
+        let account = GoogleCalendarAccount(defaults: defaults, api: api, readToken: { token }, saveToken: { _ in },
+            deleteToken: {}, readSecret: { nil }, writeSecret: { _ in },
+            authenticate: { _, _ in read += 1; return token }, authenticateEditing: { _, _ in edit += 1; return token })
+        let change = GoogleCalendarChange.remove(.init(calendarID: "work", eventID: "event", etag: "\"123\""))
+        try await account.signIn(clientID: token.clientID, secret: "")
+        XCTAssertEqual(read, 1); XCTAssertEqual(edit, 0)
+        let first = account.identity
+        do { try await account.change(change, identity: first); XCTFail() }
+        catch { XCTAssertEqual(error as? GoogleCalendarError, .editingDisabled) }
+        try await account.signIn(clientID: token.clientID, secret: "", editing: true)
+        XCTAssertEqual(edit, 1)
+        XCTAssertFalse(account.canEdit("shared"))
+        XCTAssertTrue(account.canEdit("work"))
+        do { try await account.change(change, identity: first); XCTFail() }
+        catch { XCTAssertEqual(error as? GoogleCalendarError, .editingDisabled) }
+        try await account.change(change, identity: account.identity)
+        try account.disconnect()
+        XCTAssertFalse(account.editingAllowed)
+    }
+
     @MainActor func testDisconnectDuringSignInCannotReconnect() async throws {
         let suite = "CalendarTests." + UUID().uuidString, defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }

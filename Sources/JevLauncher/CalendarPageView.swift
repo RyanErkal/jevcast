@@ -11,15 +11,15 @@ struct CalendarPageView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
+            header.disabled(page.hasUnsavedChanges)
             Divider()
-            if let problem = page.problem {
+            if let problem = page.problem, page.editing == nil {
                 VStack(spacing: 12) {
                     Text(problem.text).foregroundStyle(.secondary)
                     Button("Allow Calendar Access") { page.grant() }
                     Button("Connect Google Calendar", action: signIn).disabled(page.google == nil)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let message = page.errorMessage {
+            } else if let message = page.errorMessage, page.editing == nil {
                 VStack(spacing: 12) {
                     Image(systemName: "calendar.badge.exclamationmark").font(.largeTitle).foregroundStyle(.secondary)
                     Text(message).multilineTextAlignment(.center).foregroundStyle(.secondary).frame(maxWidth: 460)
@@ -41,16 +41,22 @@ struct CalendarPageView: View {
                             }
                         }
                         .frame(maxWidth: .infinity)
+                        .disabled(page.hasUnsavedChanges)
                         if page.editing != nil {
                             Divider()
                             CalendarEventEditor(page: page)
+                                .disabled(page.saving)
                                 .frame(width: Self.inspectorWidth(geometry.size.width))
                                 .transition(.move(edge: .trailing).combined(with: .opacity))
                         } else if let event = page.selectedEvent {
                             Divider()
                             CalendarEventDetail(event: event, close: page.clearSelection, open: page.open, openCalendar: { page.openInCalendar(event) },
                                                 edit: { page.beginEdit(event) }, delete: { page.deleting = event },
-                                                respond: page.openMail.map { openMail in { openMail(event.title) } })
+                                                respond: invitationAction(event),
+                                                duplicate: { page.beginCreate(duplicate: event) },
+                                                reply: { page.respond(to: event, answer: $0) },
+                                                editSeries: { page.beginSeriesEdit(event) })
+                                .disabled(page.saving)
                                 .frame(width: Self.inspectorWidth(geometry.size.width))
                                 .transition(.move(edge: .trailing).combined(with: .opacity))
                         }
@@ -64,11 +70,15 @@ struct CalendarPageView: View {
             Button("Cancel", role: .cancel) { page.deleting = nil }
             if page.deleting?.recurring == true {
                 Button("Delete This Event", role: .destructive) { page.confirmDelete(future: false) }
-                Button("Delete This and Future Events", role: .destructive) { page.confirmDelete(future: true) }
+                if page.deleting?.googleTarget == nil {
+                    Button("Delete This and Future Events", role: .destructive) { page.confirmDelete(future: true) }
+                }
             } else {
                 Button("Delete", role: .destructive) { page.confirmDelete(future: false) }
             }
-        } message: { Text("The event is removed from its calendar on every device. This cannot be undone here.") }
+        } message: {
+            Text(page.deleting?.guests.isEmpty == false ? "Delete this event and notify its guests? This cannot be undone." : "The event is removed from its calendar on every device. This cannot be undone here.")
+        }
         .overlay(alignment: .bottom) {
             // A failed change made outside the editor, such as a move or a delete.
             if page.editing == nil, let problem = page.editProblem {
@@ -79,11 +89,25 @@ struct CalendarPageView: View {
                 }
                 .font(.system(size: 12)).padding(.horizontal, 12).padding(.vertical, 8)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous)).padding(.bottom, 12)
+            } else if page.undoChange != nil && !page.hasUnsavedChanges {
+                HStack(spacing: 10) {
+                    Text("Event changed.")
+                    Button("Undo") { page.undoLastChange() }.buttonStyle(.link)
+                    Button { page.undoChange = nil } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.borderless).accessibilityLabel("Dismiss undo")
+                }
+                .font(.system(size: 12)).padding(.horizontal, 12).padding(.vertical, 8)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8)).padding(.bottom, 12)
             }
         }
     }
 
     private var deleteTitle: String { "Delete “" + (page.deleting?.title ?? "event") + "”?" }
+
+    private func invitationAction(_ event: CalendarPage.Event) -> (() -> Void)? {
+        guard let openMail = page.openMail, let reference = event.invitation else { return nil }
+        return { openMail(reference) }
+    }
 
     private func signIn() { page.signIn() }
 
@@ -97,7 +121,7 @@ struct CalendarPageView: View {
                 stepper
             }
             Spacer(minLength: 8)
-            if page.loading { ProgressView().controlSize(.mini).help("Loading events") }
+            if page.loading || page.saving { ProgressView().controlSize(.mini).help(page.saving ? "Saving changes" : "Loading events") }
             if let notice = page.notice {
                 Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).help(notice).accessibilityLabel(notice)
             }
@@ -232,7 +256,7 @@ private struct CalendarAccountControls: View {
                                 account.setEnabled(calendar.id, enabled: $0); page.refresh()
                             }))
                         }
-                        Button("Sign in again…") { page.signIn(account) }
+                        Button(account.editingAllowed ? "Change editing access…" : "Sign in to allow editing…") { page.signIn(account) }
                         Button("Disconnect " + account.label) {
                             do { try page.disconnect(account) } catch { self.error = "Could not remove the Calendar token from the Keychain. Try again." }
                         }
@@ -240,6 +264,9 @@ private struct CalendarAccountControls: View {
                 }
                 Divider()
                 Toggle("Alert Before Meetings", isOn: Binding(get: { CalendarAlertCenter.shared.enabled }, set: { CalendarAlertCenter.shared.enabled = $0 }))
+                Picker("Alert time", selection: Binding(get: { CalendarAlertCenter.shared.leadMinutes }, set: { CalendarAlertCenter.shared.leadMinutes = $0 })) {
+                    ForEach(CalendarAlertCenter.leads, id: \.self) { Text("\($0) min before").tag($0) }
+                }
                 Button(connected.isEmpty ? "Connect Google Calendar…" : "Add Another Google Account…", action: signIn)
             } label: { Label(title(connected), systemImage: "calendar") }
                 .fixedSize().menuStyle(.borderlessButton).help("Choose calendars")

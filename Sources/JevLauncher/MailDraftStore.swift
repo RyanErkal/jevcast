@@ -125,7 +125,7 @@ final class MailDraftStore: @unchecked Sendable {
     /// Enqueues one ordered save. Cancellation of the caller does not cancel a write already
     /// admitted to the queue. That is intentional: a later forced save is queued after it and
     /// therefore remains the final state instead of being overtaken by a canceled autosave.
-    func saveAsync(_ snapshot: Snapshot) async throws {
+    func saveAsync(_ snapshot: Snapshot, isolation: isolated (any Actor)? = #isolation) async throws {
         let request = SaveRequest()
         try await withTaskCancellationHandler(operation: {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in

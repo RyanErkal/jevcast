@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import LauncherCore
 
 /// Meeting invitations and mailing lists in the message on screen. Every send here follows one
@@ -16,9 +17,17 @@ extension MailModel {
     /// Your answer to the invitation on screen: the one sent from this Mac, or the one the invitation records.
     var inviteAnswer: CalendarInvite.Response? {
         guard let invite else { return nil }
-        if let sent = inviteAnswers[invite.uid], let answer = CalendarInvite.Response(rawValue: sent) { return answer }
         guard let account = inviteAccount else { return nil }
+        if let sent = inviteAnswers[Self.answerKey(invite, account: account.id)], let answer = CalendarInvite.Response(rawValue: sent) { return answer }
         return invite.attendee(among: ownAddresses(account)).flatMap { CalendarInvite.Response(rawValue: $0.status) }
+    }
+
+    /// An update, a different occurrence and a second receiving account all need separate answers.
+    nonisolated static func answerKey(_ invite: CalendarInvite, account: String) -> String {
+        let fields = [account, invite.uid, invite.organizer?.address.lowercased() ?? "",
+                      String((invite.recurrenceID ?? invite.start).timeIntervalSince1970), String(invite.sequence)]
+        let data = fields.map { "\($0.utf8.count):" + $0 }.joined()
+        return Data(SHA256.hash(data: Data(data.utf8))).base64EncodedString()
     }
 
     private func ownAddresses(_ account: NativeMailAccount) -> [String] {
@@ -39,7 +48,7 @@ extension MailModel {
         let body = who + " " + (response == .accepted ? "accepted" : response == .declined ? "declined" : "tentatively accepted")
             + " the invitation: " + (invite.title.isEmpty ? "Invitation" : invite.title) + "\n"
         let inReplyTo = detail?.header("Message-ID")
-        let uid = invite.uid, accountID = account.id
+        let uid = Self.answerKey(invite, account: account.id), accountID = account.id
         inviteBusy = true
         Task { @MainActor [weak self] in
             defer { self?.inviteBusy = false }
@@ -52,6 +61,8 @@ extension MailModel {
                 if self.inviteAnswers.count > 400 { self.inviteAnswers = [uid: response.rawValue] }
                 self.mailDefaults?.set(self.inviteAnswers, forKey: "mailInviteAnswers")
                 self.banner = response.verb + ". " + (organizer.name.isEmpty ? organizer.address : organizer.name) + " was told."
+            } catch MailError.deliveryUncertain {
+                self?.banner = "The reply may have been sent. Check Sent before answering again."
             } catch { self?.banner = "The answer was not sent: " + error.localizedDescription }
         }
     }

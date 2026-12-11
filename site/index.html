@@ -48,7 +48,7 @@
       type="font/woff2"
       crossorigin
     />
-    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="styles.css?v=1.26.0" />
     <script src="app.js" defer></script>
   </head>
   <body>
@@ -124,9 +124,9 @@
                 aria-controls="launcher"
                 tabindex="0"
                 type="button"
-                data-src="images/launcher-query.png"
-                data-h="354"
-                data-alt="Jevcast with “saf” typed. Results: Safari under Applications, the files Safari trip.heic and Safety checklist.numbers, and Search Google."
+                data-src="images/launcher-query.png?v=1.26.0"
+                data-h="326"
+                data-alt="Jevcast with “saf” typed. Results: Safari under Applications, Sleep Display, Restart Finder, and Search Google."
               >
                 <code>saf</code><span>Apps</span>
               </button>
@@ -137,7 +137,7 @@
                 aria-controls="launcher"
                 tabindex="-1"
                 type="button"
-                data-src="images/launcher-files.png"
+                data-src="images/launcher-files.png?v=1.26.0"
                 data-h="354"
                 data-alt="Jevcast with “in:downloads” typed. Six files from the Downloads folder, including Brand guidelines 2026.key and Quarterly report Q3.numbers."
               >
@@ -150,7 +150,7 @@
                 aria-controls="launcher"
                 tabindex="-1"
                 type="button"
-                data-src="images/launcher-convert.png"
+                data-src="images/launcher-convert.png?v=1.26.0"
                 data-h="194"
                 data-alt="Jevcast with “10 km in mi” typed. The answer, 6.2137 mi, is ready to copy."
               >
@@ -163,7 +163,7 @@
                 aria-controls="launcher"
                 tabindex="-1"
                 type="button"
-                data-src="images/launcher-windows.png"
+                data-src="images/launcher-windows.png?v=1.26.0"
                 data-h="438"
                 data-alt="Jevcast with “left” typed. Window layouts for Notes: Left Half, Left Third, Left Two Thirds, two quarters, and two sixths."
               >
@@ -176,9 +176,9 @@
                 aria-controls="launcher"
                 tabindex="-1"
                 type="button"
-                data-src="images/launcher-clip.png"
-                data-h="252"
-                data-alt="Jevcast with “clip” typed. Three recent clipboard items: £1,240.00, a meeting note, and a GitHub link."
+                data-src="images/launcher-clip.png?v=1.26.0"
+                data-h="394"
+                data-alt="Jevcast with “clip” typed. Recent clipboard items include a meeting note, an image, code, a GitHub link and a colour."
               >
                 <code>clip</code><span>Clipboard</span>
               </button>
@@ -192,10 +192,10 @@
               aria-labelledby="tab-apps"
             >
               <img
-                src="images/launcher-query.png"
+                src="images/launcher-query.png?v=1.26.0"
                 width="680"
-                height="354"
-                alt="Jevcast with “saf” typed. Results: Safari under Applications, the files Safari trip.heic and Safety checklist.numbers, and Search Google."
+                height="326"
+                alt="Jevcast with “saf” typed. Results: Safari under Applications, Sleep Display, Restart Finder, and Search Google."
               />
             </div>
           </div>
@@ -456,11 +456,11 @@
         <div class="wrap windows-grid">
           <div class="windows-copy">
             <h2 id="dictation-title">Dictate where you type.</h2>
-            <p>Hold Right Command, speak and release to insert your words. A small blue wave follows your voice. Switch to tap mode for longer notes.</p>
+            <p>Hold Right Command, speak and release to insert your words. A blue wave follows your voice. A star appears when the text goes in. Switch to tap mode for longer notes.</p>
             <p>Turn on Dictation in Settings › Voice. Choose a language and add names to your dictionary. Speech recognition runs on your Mac with macOS 26 or later.</p>
           </div>
           <figure class="speech-example">
-            <figcaption><kbd>⌘</kbd> Right Command <span>Example dictation</span></figcaption>
+            <figcaption><kbd>⌘</kbd> Right Command <img src="images/dictation-wave.png" width="132" height="62" loading="lazy" alt="Blue voice waveform in the dictation pill" /></figcaption>
             <blockquote>Friday works for me. Can we move the design review to two?</blockquote>
             <p>Switched apps before the text arrived? Copy it from the prompt or search <code>dictation history</code> if you keep transcripts.</p>
           </figure>
@@ -472,11 +472,11 @@
           <div class="windows-copy">
             <h2 id="mail-title">Keep your inbox open.</h2>
             <p>Type <code>inbox</code> to reopen Mail in its own window. Open a reply beside the conversation, switch between drafts and pick up where you left off.</p>
-            <p>Press <kbd>⌘F</kbd> to search, Space to page through a message and <kbd>⌘E</kbd> to archive it.</p>
+            <p>Use Space to read a message one page at a time. Press <kbd>⌘F</kbd> to search or <kbd>⌘K</kbd> to find actions like Archive and Snooze.</p>
             <p><a href="https://github.com/RyanErkal/jevcast/blob/main/docs/MAIL_FEATURES.md">Mail guide</a></p>
           </div>
           <figure class="auto-shot">
-            <img src="images/window-mail.png" width="2500" height="1560" loading="lazy" alt="Mail window with two accounts, inbox filters and a message with an attached agenda beside the list." />
+            <img src="images/window-mail.png?v=1.26.0" width="2500" height="1664" loading="lazy" alt="Mail window with two accounts, inbox filters and a message with an attached agenda beside the list." />
           </figure>
         </div>
       </section>
@@ -485,15 +485,15 @@
         <div class="wrap windows-grid">
           <div class="windows-copy">
             <h2 id="calendar-title">Plan a meeting as you reply.</h2>
-            <p>Open <code>calendar</code> beside Mail. Find a free slot, drag to set the time and choose when to get a reminder.</p>
+            <p>Switch to Calendar from the Mail toolbar or open <code>calendar</code> beside your inbox. Find a free slot, drag to set the time and choose when to get a reminder.</p>
             <p>View Mac and Google calendars together. Google starts read-only. Allow event changes for an account to invite guests, add a Meet link and respond to invitations.</p>
             <p><a href="https://github.com/RyanErkal/jevcast/blob/main/docs/DEVELOPMENT.md#calendar">Google Calendar setup</a></p>
           </div>
           <figure class="auto-shot">
             <img
-              src="images/window-calendar.png"
+              src="images/window-calendar.png?v=1.26.0"
               width="2500"
-              height="1560"
+              height="1664"
               loading="lazy"
               alt="Calendar window in 3 Days view with a team stand-up, lunch and a design review on the hourly grid, and a button to switch to Mail."
             />
@@ -612,11 +612,11 @@ scripts/build.sh</code></pre>
           </div>
           <ol class="releases">
             <li class="release">
-              <div class="release-head"><span class="release-tag">1.25.0</span><time datetime="2026-12-11">11 December 2026</time></div>
+              <div class="release-head"><span class="release-tag">1.26.0</span><time datetime="2026-12-11">11 December 2026</time></div>
               <ul>
-                <li>Dictation shows live text and can reconnect when you switch microphones.</li>
-                <li>Mail and Calendar now have separate, resizable windows. Switch drafts, edit recurring events and recover unfinished work.</li>
-                <li>Jevcast can reopen after a crash. Settings › General lets you turn this off and view local diagnostics.</li>
+                <li>Dictation starts listening sooner. A blue wave shows when the microphone picks up your voice.</li>
+                <li>Mail and Calendar open without focusing search. Press ⌘F to search or ⌘K to find an action.</li>
+                <li>Press ⌘F in Settings to find a section by name or task.</li>
               </ul>
             </li>
           </ol>

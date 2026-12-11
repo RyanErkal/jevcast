@@ -2,6 +2,12 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
+## [1.26.0] - 2026-12-11
+
+- Dictation starts microphone capture before drawing the panel. A small blue wave follows your voice without showing the transcript. The pill closes around a star when insertion succeeds.
+- Mail and Calendar open without focusing search. Switch windows from the toolbar, press ⌘F to search or press ⌘K to find an action.
+- The launcher has shortcuts for Mail, Calendar and Settings. Settings has a searchable sidebar, simpler section layouts and a single window border.
+
 ## [1.25.0] - 2026-12-11
 
 - Dictation now supports tap or hold, live text, a personal dictionary and searchable, editable transcripts on macOS 26. It recovers from microphone changes, times out stalled transcription and checks the destination before inserting text.

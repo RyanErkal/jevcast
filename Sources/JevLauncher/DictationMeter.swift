@@ -22,7 +22,7 @@ final class DictationMeter: @unchecked Sendable {
         // Speech loudness tracks average power, not isolated peaks or keyboard clicks.
         let power = Double(energy) / Double(buffer.frameLength)
         let level = min(1, max(0, (10 * log10(max(power, 1e-8)) + 52) / 38))
-        // AVAudioEngine may batch several requested tap buffers into one callback.
+        // Audio callbacks can cover different amounts of time.
         let duration = min(0.1, max(0.02, Double(buffer.frameLength) / buffer.format.sampleRate))
         guard lock.try() else { return }
         defer { lock.unlock() }

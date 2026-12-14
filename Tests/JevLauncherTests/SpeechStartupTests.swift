@@ -4,19 +4,92 @@ import XCTest
 @testable import JevLauncher
 
 final class SpeechStartupTests: XCTestCase {
-    private let usb = Microphone(id: 1, transport: kAudioDeviceTransportTypeUSB)!
-    private let builtIn = Microphone(id: 2, transport: kAudioDeviceTransportTypeBuiltIn)!
-    private let headset = Microphone(id: 3, transport: kAudioDeviceTransportTypeBluetooth)!
+    private let usb = Microphone(id: 1, uid: "usb", transport: kAudioDeviceTransportTypeUSB)!
+    private let builtIn = Microphone(id: 2, uid: "mac", transport: kAudioDeviceTransportTypeBuiltIn)!
+    private let headset = Microphone(id: 3, uid: "headset", transport: kAudioDeviceTransportTypeBluetooth)!
 
-    func testMicrophonePriorityUsesDefaultOnlyToBreakTies() throws {
-        let wired = try XCTUnwrap(Microphone(id: 4, transport: kAudioDeviceTransportTypeBuiltIn, headset: true))
-        let inputs = [headset, builtIn, usb, wired]
-        XCTAssertEqual(Microphone.ordered(inputs, preferred: headset.id), [usb, wired, builtIn, headset])
-        XCTAssertEqual(Microphone.ordered(inputs, preferred: wired.id), [wired, usb, builtIn, headset])
-        XCTAssertEqual(Microphone.ordered([headset, builtIn], preferred: headset.id), [builtIn, headset])
+    func testMacMicrophoneIsTheOnlyCandidateEvenWithAnExternalDefault() throws {
+        let wired = try XCTUnwrap(Microphone(id: 4, uid: "jack", transport: kAudioDeviceTransportTypeBuiltIn, headset: true))
+        let inputs = [headset, usb, wired, builtIn]
+        for preferred in inputs {
+            XCTAssertEqual(Microphone.ordered(inputs, preferred: preferred.id), [builtIn])
+        }
+        XCTAssertEqual(Microphone.ordered([headset, usb, wired], preferred: wired.id), [wired, usb, headset])
         XCTAssertEqual(Microphone.ordered([headset], preferred: nil), [headset])
-        XCTAssertNil(Microphone(id: 5, transport: kAudioDeviceTransportTypeVirtual))
-        XCTAssertNil(Microphone(id: 6, transport: kAudioDeviceTransportTypeAggregate))
+    }
+
+    func testNoPhoneOrIndirectDeviceCanBeSelectedEvenAsTheOnlyInput() {
+        for transport in [kAudioDeviceTransportTypeContinuityCaptureWired, kAudioDeviceTransportTypeContinuityCaptureWireless,
+                          kAudioDeviceTransportTypeVirtual, kAudioDeviceTransportTypeAggregate] {
+            XCTAssertNil(Microphone(id: 5, uid: "external", transport: transport))
+        }
+        XCTAssertNil(Microphone(id: 6, uid: "external", transport: kAudioDeviceTransportTypeUSB, name: "My iPhone"))
+        XCTAssertNil(Microphone(id: 7, uid: "iOSDevice-1", transport: kAudioDeviceTransportTypeUSB))
+        XCTAssertNil(Microphone(id: 8, uid: "external", transport: kAudioDeviceTransportTypeBluetooth, model: "IPHONE17,1"))
+        XCTAssertNil(Microphone(id: 9, uid: "", transport: kAudioDeviceTransportTypeBuiltIn))
+    }
+
+    func testCaptureRequiresTheSelectedUIDAndTransportAndRechecksPhoneIdentity() {
+        let local = kAudioDeviceTransportTypeBuiltIn
+        XCTAssertTrue(builtIn.matches(uid: "mac", transport: local, name: "MacBook Microphone", model: "Mac"))
+        XCTAssertFalse(builtIn.matches(uid: "other", transport: local, name: "Mic", model: "Mac"))
+        XCTAssertFalse(builtIn.matches(uid: "mac", transport: kAudioDeviceTransportTypeContinuityCaptureWired, name: "", model: ""))
+        XCTAssertFalse(usb.matches(uid: "usb", transport: kAudioDeviceTransportTypeUSB, name: "Continuity Microphone", model: ""))
+    }
+
+    func testReceiverCopiesFirstAudioSamplesBeforeTheCaptureBufferExpires() throws {
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2))
+        buffer.frameLength = 2
+        buffer.floatChannelData![0][0] = 0.5
+        buffer.floatChannelData![0][1] = -0.25
+        let timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 16_000),
+                                        presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
+        let sample = try CMSampleBuffer(dataBuffer: nil, formatDescription: format.formatDescription, numSamples: 2,
+                                        sampleTimings: [timing], sampleSizes: [MemoryLayout<Float>.size])
+        try sample.setDataBuffer(fromAudioBufferList: buffer.audioBufferList)
+        var received: AVAudioPCMBuffer?
+        let receiver = MicrophoneReceiver(receive: { received = $0 }, changed: { XCTFail("Unexpected change") })
+        receiver.consume(sample)
+        try sample.invalidate()
+        let copy = try XCTUnwrap(received)
+        XCTAssertEqual(copy.format, format)
+        XCTAssertEqual(copy.frameLength, 2)
+        XCTAssertEqual(copy.floatChannelData![0][0], 0.5)
+        XCTAssertEqual(copy.floatChannelData![0][1], -0.25)
+    }
+
+    func testReceiverNormalizesIntegerAudioAtTheActualDeviceRate() throws {
+        let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48_000,
+                                                 channels: 1, interleaved: true))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1))
+        buffer.frameLength = 1
+        buffer.int16ChannelData![0][0] = 16384
+        let timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 48_000),
+                                        presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
+        let sample = try CMSampleBuffer(dataBuffer: nil, formatDescription: format.formatDescription, numSamples: 1,
+                                        sampleTimings: [timing], sampleSizes: [MemoryLayout<Int16>.size])
+        try sample.setDataBuffer(fromAudioBufferList: buffer.audioBufferList)
+        var received: AVAudioPCMBuffer?
+        let receiver = MicrophoneReceiver(receive: { received = $0 }, changed: { XCTFail("Unexpected change") })
+        receiver.consume(sample)
+        let copy = try XCTUnwrap(received)
+        XCTAssertEqual(copy.format.sampleRate, 48_000)
+        XCTAssertEqual(copy.floatChannelData![0][0], 0.5, accuracy: 0.0001)
+    }
+
+    @MainActor func testFailedMacMicrophoneNeverOpensAnotherDevice() async {
+        let factory = EngineFixture()
+        factory.reject = builtIn
+        let capture = AudioCapture(devices: { [builtIn, usb, headset] in
+            Microphone.ordered([usb, builtIn, headset], preferred: headset.id)
+        }, makeEngine: factory.make)
+        do {
+            _ = try await capture.start(meter: nil)
+            capture.stop()
+            XCTFail("A different input was opened")
+        } catch { XCTAssertTrue(error is LauncherError) }
+        XCTAssertEqual(factory.starts, [builtIn])
     }
 
     func testOnlyConfirmedBuiltInSpeakersCanBeMuted() {
@@ -30,7 +103,7 @@ final class SpeechStartupTests: XCTestCase {
 
     @MainActor func testReusesOnlyStoppedEnginesAndRechecksInputAfterUnplug() async throws {
         let factory = EngineFixture()
-        let capture = AudioCapture(devices: { [usb, builtIn] in factory.starts.count < 2 ? [usb, builtIn] : [builtIn] },
+        let capture = AudioCapture(devices: { [usb, headset] in factory.starts.count < 2 ? [usb, headset] : [headset] },
                                    makeEngine: factory.make)
         for _ in 0..<3 {
             let input = try await capture.start(meter: nil)
@@ -39,32 +112,32 @@ final class SpeechStartupTests: XCTestCase {
             for try await buffer in input.audio { samples.append(buffer.floatChannelData![0][0]) }
             XCTAssertEqual(samples, [0.25])
         }
-        XCTAssertEqual(factory.starts, [usb, usb, builtIn])
+        XCTAssertEqual(factory.starts, [usb, usb, headset])
         XCTAssertEqual(factory.created, 2)
         XCTAssertEqual(factory.stops, 3)
     }
 
-    @MainActor func testBrokenWiredDeviceFallsThroughToBuiltInBeforeBluetooth() async throws {
+    @MainActor func testMacWithoutBuiltInMicTriesBluetoothIfWiredInputFails() async throws {
         let factory = EngineFixture()
         factory.reject = usb
-        let capture = AudioCapture(devices: { [usb, builtIn, headset] in [usb, builtIn, headset] }, makeEngine: factory.make)
+        let capture = AudioCapture(devices: { [usb, headset] in [usb, headset] }, makeEngine: factory.make)
         let input = try await capture.start(meter: nil)
         capture.stop()
         for try await _ in input.audio {}
-        XCTAssertEqual(factory.starts, [usb, builtIn])
+        XCTAssertEqual(factory.starts, [usb, headset])
         XCTAssertEqual(factory.stops, 2)
     }
 
-    @MainActor func testStalledWiredInputRetriesWithBuiltInAndRetainsItsFirstBuffer() async throws {
+    @MainActor func testMacWithoutBuiltInMicRetriesStalledWiredInputAndRetainsFirstBuffer() async throws {
         let factory = EngineFixture()
         factory.stall = usb
-        let capture = AudioCapture(devices: { [usb, builtIn] in [usb, builtIn] }, makeEngine: factory.make)
+        let capture = AudioCapture(devices: { [usb, headset] in [usb, headset] }, makeEngine: factory.make)
         let input = try await capture.start(meter: nil)
         capture.stop()
         var samples = [Float]()
         for try await buffer in input.audio { samples.append(buffer.floatChannelData![0][0]) }
         XCTAssertEqual(samples, [0.25])
-        XCTAssertEqual(factory.starts, [usb, builtIn])
+        XCTAssertEqual(factory.starts, [usb, headset])
         XCTAssertEqual(factory.stops, 2)
     }
 
@@ -236,9 +309,9 @@ private final class EngineFixture {
         init(fixture: EngineFixture) { self.fixture = fixture }
 
         func prepare(_ device: Microphone, receive: @escaping (AVAudioPCMBuffer) -> Void,
-                     changed: @escaping () -> Void) -> AVAudioFormat? {
+                     changed: @escaping () -> Void) -> Bool {
             tap = Tap(receive: receive, changed: changed)
-            return AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)
+            return true
         }
 
         func start(_ device: Microphone) -> Bool {

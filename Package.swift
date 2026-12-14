@@ -9,10 +9,9 @@ let package = Package(
     ],
     targets: [
         .target(name: "LauncherCore"),
-        .target(name: "AudioInput"),
         // libghostty for the Terminal window. scripts/ghosttykit.sh builds it from pinned Ghostty source.
         .binaryTarget(name: "GhosttyKit", path: "Vendor/GhosttyKit.xcframework"),
-        .executableTarget(name: "JevLauncher", dependencies: ["LauncherCore", "GhosttyKit", "AudioInput"],
+        .executableTarget(name: "JevLauncher", dependencies: ["LauncherCore", "GhosttyKit"],
                           linkerSettings: [.linkedLibrary("c++"), .linkedFramework("Carbon"), .linkedFramework("Metal"),
                                            .linkedFramework("QuartzCore"), .linkedFramework("IOSurface")]),
         .executableTarget(name: "JevRunner", dependencies: ["LauncherCore"]),

@@ -33,16 +33,14 @@ final class AudioCapture: AudioCapturing, @unchecked Sendable {
         let token: UInt64
         let device: Microphone
         let engine: MicrophoneEngine
-        let format: AVAudioFormat
         let stream: MicrophoneStream
         var waiting: CheckedContinuation<CapturedAudio, Error>?
 
-        init(_ token: UInt64, _ device: Microphone, _ engine: MicrophoneEngine, _ format: AVAudioFormat,
+        init(_ token: UInt64, _ device: Microphone, _ engine: MicrophoneEngine,
              _ stream: MicrophoneStream, _ waiting: CheckedContinuation<CapturedAudio, Error>) {
             self.token = token
             self.device = device
             self.engine = engine
-            self.format = format
             self.stream = stream
             self.waiting = waiting
         }
@@ -108,10 +106,11 @@ final class AudioCapture: AudioCapturing, @unchecked Sendable {
                           _ remaining: ArraySlice<Microphone>) -> Bool {
         guard requested(token) else { return false }
         let stream = MicrophoneStream()
-        let format = engine.prepare(device, receive: { [weak self] buffer in
+        let prepared = engine.prepare(device, receive: { [weak self] buffer in
             guard let self, self.requested(token) else { return }
             if stream.receive(buffer, bluetooth: device.kind == .bluetooth, meter: meter) {
-                Self.queue.async { self.ready(stream) }
+                let format = buffer.format
+                Self.queue.async { self.ready(stream, format: format) }
             }
         }, changed: { [weak self] in
             Self.queue.async { [weak self] in
@@ -125,13 +124,13 @@ final class AudioCapture: AudioCapturing, @unchecked Sendable {
                 self.close(error: Failure.routeChanged)
             }
         })
-        guard let format else { return false }
+        guard prepared else { return false }
         guard requested(token), engine.start(device), requested(token) else {
             _ = engine.stop()
             stream.end.finish()
             return false
         }
-        active = Session(token, device, engine, format, stream, result)
+        active = Session(token, device, engine, stream, result)
         // A disconnected interface can accept start() but deliver no callbacks. Give
         // the next microphone a chance within the hold's existing five-second deadline.
         let timeout = device.kind != .bluetooth && !remaining.isEmpty ? 0.45 : 5.0
@@ -147,9 +146,9 @@ final class AudioCapture: AudioCapturing, @unchecked Sendable {
         return true
     }
 
-    private func ready(_ stream: MicrophoneStream) {
+    private func ready(_ stream: MicrophoneStream, format: AVAudioFormat) {
         guard let session = active, session.stream === stream, requested(session.token) else { return }
-        session.waiting?.resume(returning: (stream.audio, session.format))
+        session.waiting?.resume(returning: (stream.audio, format))
         session.waiting = nil
     }
 
@@ -162,7 +161,7 @@ final class AudioCapture: AudioCapturing, @unchecked Sendable {
     }
 }
 
-/// The tap can run before engine.start() returns. Keep the first sample in the same bounded
+/// Audio can arrive before engine.start() returns. Keep the first sample in the same bounded
 /// stream as subsequent audio, and only signal readiness once per attempt.
 private final class MicrophoneStream {
     let (audio, end) = AsyncThrowingStream.makeStream(of: AVAudioPCMBuffer.self, bufferingPolicy: .bufferingNewest(1024))

@@ -457,7 +457,8 @@
           <div class="windows-copy">
             <h2 id="dictation-title">Dictate where you type.</h2>
             <p>Hold Right Command, speak and release to insert your words. A blue wave follows your voice and folds into a star when you let go. Switch to tap mode for longer notes.</p>
-            <p>Turn on Dictation in Settings › Voice. Enable <strong>Start listening on key down</strong> to catch your first word as the speech model gets ready. Speech recognition runs on your Mac with macOS 26 or later.</p>
+            <p>On macOS 26 or later, turn on Dictation in Settings › Voice. Enable <strong>Start listening on key down</strong> to start the microphone as soon as you press the key.</p>
+            <p>Jevcast prefers a plugged-in mic, then the built-in mic, then Bluetooth. You can keep listening through your headphones. Speech recognition runs on your Mac.</p>
           </div>
           <figure class="speech-example">
             <figcaption><kbd>⌘</kbd> Right Command <img src="images/dictation-wave.png?v=1.26.1" width="132" height="62" loading="lazy" alt="Blue voice waveform in the dictation pill" /></figcaption>
@@ -612,11 +613,11 @@ scripts/build.sh</code></pre>
           </div>
           <ol class="releases">
             <li class="release">
-              <div class="release-head"><span class="release-tag">1.26.1</span><time datetime="2026-12-11">11 December 2026</time></div>
+              <div class="release-head"><span class="release-tag">1.26.2</span><time datetime="2026-12-14">14 December 2026</time></div>
               <ul>
-                <li>Click outside Mail or Calendar to dismiss it. Reopen the panel to finish a draft or event.</li>
-                <li>Mail and Calendar now share a simpler header. Press ⌘F to search or ⌘K to find an action.</li>
-                <li>Dictation can start listening on key down. The new wave follows your volume and closes faster.</li>
+                <li>Launcher search does less work on each keystroke. File searches and window lookups run in the background.</li>
+                <li>Voice search and dictation prefer wired and built-in microphones so you can keep using Bluetooth headphones for playback.</li>
+                <li>Dictation prepares speech recognition while the microphone starts. The listening indicator waits for audio.</li>
               </ul>
             </li>
           </ol>

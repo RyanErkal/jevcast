@@ -2,6 +2,13 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
+## [1.26.2] - 2026-12-14
+
+- Launcher search reuses ranking work and moves file searches, window lookups and login item checks off the main thread. Typing no longer triggers updates from idle voice input.
+- Voice search and dictation prefer a plugged-in microphone, then the built-in mic, then Bluetooth. Jevcast leaves macOS audio defaults and headphone playback unchanged.
+- Dictation prepares speech recognition while the microphone starts. The launcher buffers the first audio while recognition connects. Both reuse the audio engine between sessions and stop recording when idle.
+- The listening indicator waits for audio. If a wired microphone fails to start, Jevcast tries the next available input.
+
 ## [1.26.1] - 2026-12-11
 
 - Mail and Calendar now open as launcher panels. Click outside or switch apps to dismiss them. Switch panels from the toolbar. Open drafts and unfinished events are kept.

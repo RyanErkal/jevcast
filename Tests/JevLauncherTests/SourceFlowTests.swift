@@ -96,8 +96,8 @@ final class BrowserHelperTests: XCTestCase {
 
     func testContextSummary() {
         XCTAssertEqual(FrontContext.files(["/a/one.txt", "/a/two.txt", "/a/three.txt", "/a/four.txt"]).summary, "one.txt, two.txt, three.txt and 1 more")
-        XCTAssertEqual(FrontContext.page(title: "", url: "https://x", browser: "b").summary, "https://x")
-        XCTAssertEqual(FrontContext.text("hello\nworld", app: "Notes").summary, "“hello”")
+        XCTAssertEqual(FrontContext.page(title: "", url: "https://x", destinations: []).summary, "https://x")
+        XCTAssertEqual(FrontContext.text(.init("hello\nworld"), app: "Notes").summary, "“hello”")
     }
 
     func testSQLiteReaderBindsValues() throws {

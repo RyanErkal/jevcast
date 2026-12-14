@@ -3,6 +3,7 @@ import Foundation
 /// Only a named request ending in "settings" may list macOS panes.
 public struct SettingsQuery: Sendable {
     public let pane: SearchRanking.Query?
+    public let app: SearchRanking.Query?
 
     public init(_ text: String) {
         var words = SearchRanking.Query(text).literal.split(separator: " ")
@@ -12,5 +13,6 @@ public struct SettingsQuery: Sendable {
         if words.last == "settings", words.count > 1, words != ["system", "settings"] {
             pane = SearchRanking.Query(words.dropLast().joined(separator: " "))
         } else { pane = nil }
+        app = pane.map { SearchRanking.Query(literal: $0.literal + " settings") }
     }
 }

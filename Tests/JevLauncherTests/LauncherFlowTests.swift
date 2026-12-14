@@ -266,6 +266,33 @@ final class LauncherFlowTests: XCTestCase {
             XCTAssertFalse(model.fileStatus.isEmpty)
         }
     }
+    @MainActor func testIrrelevantAndUnchangedContextDoNotRepublishResults() {
+        withModel { model in
+            model.updateQuery("th", typed: true)
+            var publishes = 0
+            let subscription = model.$rows.dropFirst().sink { _ in publishes += 1 }
+            defer { subscription.cancel() }
+            let context = FrontContext.files(["/test/document.txt"])
+            model.acceptContext(nil)
+            model.acceptContext(context)
+            XCTAssertEqual(publishes, 0)
+            model.updateQuery("this", typed: true)
+            XCTAssertTrue(model.results.contains { $0.id == "this:copy-paths" })
+            model.acceptContext(context)
+            model.acceptContext(nil)
+            XCTAssertEqual(publishes, 1)
+            model.acceptContext(.files(["/test/changed.txt"]))
+            XCTAssertEqual(publishes, 2)
+            model.answers = ["42"]
+            for query in ["timers", "answers", "emoji smile", "/settings", "$library", "clip text", "kind:pdf"] {
+                model.updateQuery(query, typed: true)
+                let before = publishes
+                model.acceptContext(.files(["/test/" + query]))
+                XCTAssertEqual(publishes, before, query)
+            }
+        }
+    }
+
     @MainActor func testOldFilesRemainVisibleButCannotExecuteWhileSearchUpdates() async throws {
         let suite = "JevLauncherTests." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
@@ -281,7 +308,15 @@ final class LauncherFlowTests: XCTestCase {
         files.onSearch = { firstSearch.fulfill() }
         await fulfillment(of: [firstSearch], timeout: 2)
         let oldCompletion = try XCTUnwrap(files.completion)
-        oldCompletion([FileEntry(path: "/test/alpha.txt", name: "alpha.txt")])
+        var publishes = 0
+        let subscription = model.$rows.dropFirst().sink { _ in publishes += 1 }
+        defer { subscription.cancel() }
+        oldCompletion([])
+        XCTAssertEqual(publishes, 0)
+        let alpha = FileEntry(path: "/test/alpha.txt", name: "alpha.txt")
+        oldCompletion([alpha])
+        oldCompletion([alpha])
+        XCTAssertEqual(publishes, 1)
         XCTAssertEqual(model.selected?.title, "alpha.txt")
         model.updateQuery("find file beta", typed: true)
         XCTAssertEqual(model.results.first?.title, "alpha.txt")

@@ -15,17 +15,18 @@ final class MailNotificationCenter: ObservableObject {
     @Published private(set) var lastNotice: MailNotificationNotice?
     @Published private(set) var persistenceError: String?
 
-    let ledger: MailNotificationLedger
+    private let ledger: Task<MailNotificationLedger, Never>
     private let defaults: UserDefaults?
     private let showOnNotch: @MainActor (NotchAlert) -> Void
     private let openMessage: (String) -> Void
     private var displayed: [String] = []
 
     init(ledgerURL: URL = MailNotificationLedger.defaultURL,
+         load: @escaping @Sendable (URL) -> MailNotificationLedger = { MailNotificationLedger(url: $0) },
          defaults: UserDefaults? = .standard,
          showOnNotch: @escaping @MainActor (NotchAlert) -> Void = { NotchAlertController.shared.show($0) },
          openMessage: @escaping (String) -> Void = { _ in }) {
-        self.ledger = MailNotificationLedger(url: ledgerURL)
+        ledger = Task.detached(priority: .utility) { load(ledgerURL) }
         self.defaults = defaults
         self.showOnNotch = showOnNotch
         self.openMessage = openMessage
@@ -39,7 +40,9 @@ final class MailNotificationCenter: ObservableObject {
         } else {
             settings = MailNotificationSettings(); settingsError = nil
         }
-        persistenceError = ledger.loadError
+        Task { [weak self, ledger] in
+            if let error = await ledger.value.loadError { self?.persistenceError = error }
+        }
     }
 
     static var defaultLedgerURL: URL { MailNotificationLedger.defaultURL }
@@ -70,20 +73,28 @@ final class MailNotificationCenter: ObservableObject {
     /// Root calls this after a sync batch. `initialLoad` must be true for the first or history batch
     /// of an account so old mail becomes a durable baseline instead of a notification flood.
     func observe(_ messages: [MailNotificationMessage], initialLoad: Bool = false, accounts: Set<String> = [],
-                 now: Date = Date(), calendar: Calendar = .current) {
-        if initialLoad {
-            var persisted = true
-            let batches = Dictionary(grouping: messages, by: \.accountID)
-            // An empty Inbox still needs a baseline. Otherwise the very first arrival is suppressed.
-            for account in accounts.union(batches.keys) where !account.isEmpty {
-                persisted = ledger.establishBaseline(accountID: account, messages: batches[account] ?? [], at: now) && persisted
+                 now: Date = Date(), calendar: Calendar = .current) async {
+        guard initialLoad || !messages.isEmpty else { return }
+        let ledger = await ledger.value, policy = settings
+        guard !Task.isCancelled else { return }
+        // MailFeatureCenter serializes refreshes. Never hold the UI thread during a durable write.
+        let decisions = await Task.detached(priority: .utility) { () -> [MailNotificationDecision] in
+            if initialLoad {
+                var batches = Dictionary(grouping: messages, by: \.accountID)
+                for account in accounts where batches[account] == nil { batches[account] = [] }
+                batches[""] = nil
+                let saved = ledger.establishBaselines(batches, at: now)
+                return [.suppress(saved ? .initialHistory : .persistenceFailure)]
             }
-            if persisted { lastSuppression = .initialHistory }
-            else { lastSuppression = .persistenceFailure; persistenceError = ledger.persistenceError ?? ledger.loadError }
-            return
-        }
-        for message in messages {
-            switch ledger.decide(message, settings: settings, now: now, calendar: calendar) {
+            return ledger.decideBatch(messages, settings: policy, now: now, calendar: calendar)
+        }.value
+        guard !Task.isCancelled else { return }
+        for var decision in decisions {
+            // Settings may have changed during the write, including the private preview switch.
+            if settings != policy, case .deliver(let notice) = decision {
+                decision = settings.decision(for: notice.source, now: now, calendar: calendar)
+            }
+            switch decision {
             case .deliver(let notice):
                 displayed.append(notice.id)
                 if displayed.count > 128 { displayed.removeFirst() }

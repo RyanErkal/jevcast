@@ -7,14 +7,31 @@ import Foundation
 /// matches. A `nil` result means that there is no useful relationship between
 /// the query and the supplied action name.
 public enum SearchRanking {
+    /// The same form is compared many times. Tokenize it once, alongside normalization.
+    fileprivate struct Form: Sendable {
+        let text: String
+        let compact: String
+        let tokens: [String]
+        let words: Set<String>
+        let acronym: String
+
+        init(_ text: String) {
+            self.text = text
+            tokens = text.split(separator: " ").map(String.init)
+            words = Set(tokens)
+            compact = tokens.joined()
+            acronym = String(tokens.compactMap(\.first))
+        }
+    }
+
     public struct Query: Sendable {
-        let forms: [String]
-        public var intent: String { forms.first ?? "" }
-        public var literal: String { forms.last ?? "" }
-        public init(_ text: String) { forms = SearchRanking.forms(for: text) }
+        fileprivate let forms: [Form]
+        public var intent: String { forms.first?.text ?? "" }
+        public var literal: String { forms.last?.text ?? "" }
+        public init(_ text: String) { forms = SearchRanking.forms(for: text).map(Form.init) }
         public init(literal text: String) {
             let normalized = normalize(text)
-            forms = normalized.isEmpty ? [] : [normalized]
+            forms = normalized.isEmpty ? [] : [Form(normalized)]
         }
     }
 
@@ -22,13 +39,13 @@ public enum SearchRanking {
 
     /// Names keep every meaningful word. Action labels can omit a leading verb.
     public struct Candidate: Sendable {
-        let forms: [String]
+        fileprivate let forms: [Form]
         public init(title: String, aliases: [String] = [], style: CandidateStyle = .action) {
             forms = ([title] + aliases).flatMap { name in
                 let split = splitCamelCase(name)
                 let names = split == name ? [name] : [name, split]
                 return names.flatMap { style == .name ? [normalize($0)] : SearchRanking.forms(for: $0) }
-            }.filter { !$0.isEmpty }
+            }.filter { !$0.isEmpty }.map(Form.init)
         }
     }
 
@@ -158,7 +175,8 @@ public enum SearchRanking {
     // Tiers: exact 1.0, whole prefix 0.90, words 0.56-0.84 (exact words
     // above word prefixes), acronym 0.50-0.55, substring 0.40-0.48,
     // fuzzy 0.28-0.38.
-    private static func score(form query: String, against candidate: String) -> Double? {
+    private static func score(form input: Form, against item: Form) -> Double? {
+        let query = input.text, candidate = item.text
         guard !query.isEmpty, !candidate.isEmpty else { return nil }
 
         if query == candidate {
@@ -170,29 +188,26 @@ public enum SearchRanking {
         }
 
         // Spaces and brackets ignored: "t3code" finds "T3 Code (Nightly)", "facetime" finds "Face Time".
-        let joinedQuery = query.replacingOccurrences(of: " ", with: "")
-        let joinedCandidate = candidate.replacingOccurrences(of: " ", with: "")
-        if joinedQuery.count >= 3, joinedCandidate.hasPrefix(joinedQuery) {
-            return joinedQuery == joinedCandidate ? 1 : 0.90
+        let compactQuery = input.compact, compactCandidate = item.compact
+        if compactQuery.count >= 3, compactCandidate.hasPrefix(compactQuery) {
+            return compactQuery == compactCandidate ? 1 : 0.90
         }
 
-        let queryTokens = query.split(separator: " ").map(String.init)
-        let candidateTokens = candidate.split(separator: " ").map(String.init)
-        let querySet = Set(queryTokens)
-        let candidateSet = Set(candidateTokens)
-
-        // A word prefix counts slightly less than a whole word. One-letter
-        // prefixes count only when they are the whole query.
-        let matchWeight = querySet.reduce(0.0) { total, token in
-            if candidateSet.contains(token) { return total + 1 }
-            guard token.count >= 2 || querySet.count == 1 else { return total }
-            let best = candidateTokens.filter { $0.hasPrefix(token) }.map { Double(token.count) / Double($0.count) }.max()
-            return total + (best.map { 0.85 + 0.10 * $0 } ?? 0)
+        let querySet = input.words, candidateSet = item.words
+        var matchWeight = 0.0, matchedTokens = 0
+        for token in querySet {
+            if candidateSet.contains(token) {
+                matchedTokens += 1
+                matchWeight += 1
+                continue
+            }
+            // A one-letter prefix only counts when it is the whole query.
+            guard token.count >= 2 || querySet.count == 1 else { continue }
+            if let shortest = item.tokens.lazy.filter({ $0.hasPrefix(token) }).map(\.count).min() {
+                matchedTokens += 1
+                matchWeight += 0.85 + 0.10 * (Double(token.count) / Double(shortest))
+            }
         }
-
-        let matchedTokens = querySet.filter { token in
-            candidateSet.contains(token) || ((token.count >= 2 || querySet.count == 1) && candidateTokens.contains { $0.hasPrefix(token) })
-        }.count
         if matchedTokens == querySet.count {
             let coverage = matchWeight / Double(querySet.count)
             let precision = min(1, matchWeight / Double(candidateSet.count))
@@ -202,11 +217,9 @@ public enum SearchRanking {
         }
 
         guard query.count >= 2 else { return nil }
-        let compactQuery = queryTokens.joined()
-        let compactCandidate = candidateTokens.joined()
         guard compactQuery.count >= 2 else { return nil }
 
-        let acronym = candidateTokens.compactMap { $0.first }.map(String.init).joined()
+        let acronym = item.acronym
         if acronym == compactQuery {
             return 0.55
         }

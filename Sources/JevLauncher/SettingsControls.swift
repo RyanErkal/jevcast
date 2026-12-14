@@ -8,7 +8,7 @@ struct PermissionRow: View {
     let permission: Permission
     var request: (() -> Void)? = nil
     @State private var granted = false
-    private let refresh = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
+    @Environment(\.permissionRefresh) private var refresh
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: granted ? "checkmark.circle.fill" : "circle")
@@ -44,7 +44,7 @@ struct MissingPermissions: View {
     private let items: [Item]
     private let changed: () -> Void
     @State private var missing: Set<Permission>
-    private let refresh = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
+    @Environment(\.permissionRefresh) private var refresh
 
     @MainActor init(_ items: [Item], changed: @escaping () -> Void = {}) {
         self.items = items; self.changed = changed

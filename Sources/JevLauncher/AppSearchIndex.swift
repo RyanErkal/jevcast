@@ -20,7 +20,7 @@ struct AppSearchIndex {
 
     mutating func score(_ app: AppEntry, query: SearchRanking.Query, settings: SettingsQuery, aliases: [String]) -> Double? {
         let isPane = app.launchURL != nil
-        let appQuery = settings.pane.map { SearchRanking.Query(literal: $0.literal + " settings") } ?? query
+        let appQuery = settings.app ?? query
         guard let effectiveQuery = isPane ? settings.pane : appQuery else { return nil }
         let title = isPane && app.name.hasSuffix(" Settings") ? String(app.name.dropLast(" Settings".count)) : app.name
         let names = aliases + (app.bundleID == "com.apple.systempreferences" ? ["settings", "system preferences", "preferences"] : [])

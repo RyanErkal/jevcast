@@ -32,137 +32,43 @@ protocol FileSearching: AnyObject {
 public final class FileSearch: FileSearching {
     public var onStatus: ((String) -> Void)?
 
-    private var query: NSMetadataQuery?
+    private let queue: OperationQueue
+    private var request: FileSearchRequest?
     private var generation = UUID()
-    private var tokens: [NSObjectProtocol] = []
 
-    private let maxScan = 640
-    private let maxResults = 40
-    /// How far past ``maxScan`` the final pass looks for exact or prefix
-    /// name matches, reading only file names.
-    private let maxNameScan = 8_000
-    /// Tighter name-scan budget for background mixed searches so typing stays responsive.
-    private let mixedMaxNameScan = 1_000
-    private var lastPublished: [FileEntry]?
+    public init() {
+        queue = OperationQueue()
+        queue.name = "Jevcast.Spotlight"
+        queue.maxConcurrentOperationCount = 1
+        queue.qualityOfService = .userInitiated
+    }
 
-    public init() {}
+    deinit { request?.cancel() }
 
     public func stop() {
+        guard let request else { return }
         generation = UUID()
-        lastPublished = nil
-        query?.stop()
-        query = nil
-        tokens.forEach(NotificationCenter.default.removeObserver)
-        tokens = []
+        self.request = nil
+        request.cancel()
     }
 
     public func search(_ text: String, folders: [String], completion: @escaping ([FileEntry]) -> Void) {
         stop()
-        let parsed = FileSearchQuery.parse(text)
-
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            status("Type a file name or filter.")
-            completion([])
-            return
-        }
-        guard parsed.isValid else {
-            status(parsed.filterSummary)
-            completion([])
-            return
-        }
-
-        guard parsed.isExplicitFileSearch || parsed.nameQuery.count >= 2 else {
-            status(""); completion([]); return
-        }
-        let configuredScopes = normalizedScopes(folders)
-        guard !configuredScopes.isEmpty else {
-            status("Add a search folder in Settings.")
-            completion([])
-            return
-        }
-
-        if let explicitPath = parsed.explicitPath {
-            let path = URL(fileURLWithPath: expandedPath(explicitPath)).standardizedFileURL.resolvingSymlinksInPath().path
-            guard isInsideConfiguredScope(path, scopes: configuredScopes) else {
-                status("That path is outside your configured search folders.")
-                completion([])
-                return
-            }
-            let result = directEntry(path: path, query: parsed)
-            if result.isEmpty {
-                status("Path not found · \(path)")
-            } else {
-                status("1 result · \(parsed.filterSummary)")
-            }
-            completion(result)
-            return
-        }
-
-        let scopes = effectiveScopes(for: parsed, configured: configuredScopes)
-        guard !scopes.isEmpty else {
-            status("That folder is not in your configured search folders.")
-            completion([])
-            return
-        }
-
-        status("Searching · \(parsed.filterSummary)")
-        let metadataQuery = NSMetadataQuery()
-        metadataQuery.searchScopes = scopes.map(\.path)
-        metadataQuery.predicate = predicate(for: parsed)
-        metadataQuery.sortDescriptors = [NSSortDescriptor(key: NSMetadataItemFSContentChangeDateKey, ascending: false)]
-        metadataQuery.notificationBatchingInterval = 0.08
-        query = metadataQuery
-        let currentGeneration = generation
-
-        let publish = { [weak self, weak metadataQuery] (finished: Bool) in
-            guard let self, let metadataQuery, self.generation == currentGeneration, self.query === metadataQuery else { return }
-            if finished {
-                // The launcher shows a snapshot. Stop live updates once the
-                // initial gathering ends so Spotlight stops re-sending changes;
-                // stopped queries keep their results.
-                metadataQuery.stop()
-                self.tokens.forEach(NotificationCenter.default.removeObserver)
-                self.tokens = []
-            } else {
-                metadataQuery.disableUpdates()
-            }
-            let results = self.entries(from: metadataQuery, query: parsed, scopes: scopes, scanOlderNames: finished)
-            if !finished { metadataQuery.enableUpdates() }
-            if results.isEmpty {
-                self.status(finished ? "No indexed matches. Check search folders and Spotlight indexing." : "Searching · " + parsed.filterSummary)
-            } else {
-                let limit = metadataQuery.resultCount > self.maxScan ? " · " + Self.narrowHint : ""
-                self.status("\(results.count) result\(results.count == 1 ? "" : "s") · \(parsed.filterSummary)" + limit)
-            }
-            if self.lastPublished != results {
-                self.lastPublished = results
-                completion(results)
+        let current = generation
+        let request = FileSearchRequest(queue: queue) { [weak self] status, results in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == current else { return }
+                self.onStatus?(status)
+                if let results, self.generation == current { completion(results) }
             }
         }
-
-        let events: [(NSNotification.Name, Bool)] = [
-            (.NSMetadataQueryGatheringProgress, false),
-            (.NSMetadataQueryDidFinishGathering, true)
-        ]
-        for (name, finished) in events {
-            tokens.append(NotificationCenter.default.addObserver(forName: name, object: metadataQuery, queue: .main) { _ in
-                Task { @MainActor in publish(finished) }
-            })
-        }
-
-        guard metadataQuery.start() else {
-            stop()
-            status("File search could not start.")
-            completion([])
-            return
-        }
+        self.request = request
+        request.start(text, folders: folders)
     }
+}
 
-    private func status(_ value: String) {
-        onStatus?(value)
-    }
-
-    func predicate(for query: FileSearchQuery, now: Date = Date(), calendar: Calendar = .current) -> NSPredicate {
+extension FileSearch {
+    nonisolated static func predicate(for query: FileSearchQuery, now: Date = Date(), calendar: Calendar = .current) -> NSPredicate {
         var predicates = query.nameQuery.split(separator: " ").map {
             NSPredicate(format: "%K CONTAINS[cd] %@", NSMetadataItemFSNameKey, String($0))
         }
@@ -189,86 +95,14 @@ public final class FileSearch: FileSearching {
         return predicates.count == 1 ? predicates[0] : NSCompoundPredicate(andPredicateWithSubpredicates: predicates)
     }
 
-    private func entries(
-        from metadataQuery: NSMetadataQuery,
-        query: FileSearchQuery,
-        scopes: [URL],
-        scanOlderNames: Bool
-    ) -> [FileEntry] {
-        let nameScanBudget = query.isExplicitFileSearch ? maxNameScan : mixedMaxNameScan
-        let indices = Self.candidateIndices(
-            total: metadataQuery.resultCount,
-            recentLimit: maxScan,
-            nameScanLimit: scanOlderNames ? nameScanBudget : 0,
-            extraLimit: maxResults,
-            nameQuery: query.nameQuery
-        ) { index in
-            metadataQuery.value(ofAttribute: NSMetadataItemFSNameKey, forResultAt: index) as? String
-        }
-        var candidates: [(entry: FileEntry, relevance: Double)] = []
-        candidates.reserveCapacity(min(indices.count, maxResults * 4))
-        let now = Date()
-        let foldedQuery = FileSearchQuery.fold(query.nameQuery)
-
-        for index in indices {
-            guard let item = metadataQuery.result(at: index) as? NSMetadataItem,
-                  let rawPath = item.value(forAttribute: NSMetadataItemPathKey) as? String else { continue }
-            let path = rawPath.contains("/..") || rawPath.contains("/./")
-                ? URL(fileURLWithPath: rawPath).standardizedFileURL.path
-                : rawPath
-            guard !Self.isNoise(path, query: query), isInsideAnyScope(path, scopes: scopes) else { continue }
-
-            let isDirectory = (item.value(forAttribute: "kMDItemContentType") as? String) == "public.folder"
-            let modifiedDate = item.value(forAttribute: NSMetadataItemFSContentChangeDateKey) as? Date
-            let name = (item.value(forAttribute: NSMetadataItemFSNameKey) as? String) ?? (path as NSString).lastPathComponent
-            guard Self.accepts(
-                query: query,
-                name: name,
-                path: path,
-                isDirectory: isDirectory,
-                modifiedDate: modifiedDate,
-                now: now,
-                contentTypes: { item.value(forAttribute: Self.contentTypeTreeKey) as? [String] ?? [] }
-            ) else { continue }
-
-            let entry = FileEntry(path: path, name: name, modifiedDate: modifiedDate, isDirectory: isDirectory)
-            candidates.append((entry, Self.nameRelevance(name: entry.name, foldedQuery: foldedQuery)))
-        }
-
-        candidates.sort {
-            if $0.relevance != $1.relevance { return $0.relevance > $1.relevance }
-            let leftDate = $0.entry.modifiedDate ?? .distantPast
-            let rightDate = $1.entry.modifiedDate ?? .distantPast
-            if leftDate != rightDate { return leftDate > rightDate }
-            return $0.entry.name.localizedStandardCompare($1.entry.name) == .orderedAscending
-        }
-        return candidates.prefix(maxResults).map(\.entry)
-    }
-
-    private func directEntry(path: String, query: FileSearchQuery) -> [FileEntry] {
-        let url = URL(fileURLWithPath: path).standardizedFileURL
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: url.path), !Self.isNoise(url.path, query: query) else { return [] }
-        let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey, .contentModificationDateKey])
-        let isDirectory = (values?.isDirectory ?? false) && !(values?.isPackage ?? false)
-        let modifiedDate = values?.contentModificationDate
-        let name = url.lastPathComponent
-        guard query.matches(name: name, path: url.path, isDirectory: isDirectory, modifiedDate: modifiedDate) else { return [] }
-        return [FileEntry(path: url.path, name: name, modifiedDate: modifiedDate, isDirectory: isDirectory)]
-    }
-
-    private func relevance(of entry: FileEntry, query: FileSearchQuery) -> Double {
-        Self.nameRelevance(name: entry.name, nameQuery: query.nameQuery)
-    }
-
-    static let contentTypeTreeKey = "kMDItemContentTypeTree"
+    nonisolated static let contentTypeTreeKey = "kMDItemContentTypeTree"
     /// Status suffix when Spotlight returned more matches than the launcher reads.
-    static let narrowHint = "Recent matches; narrow your search"
+    nonisolated static let narrowHint = "Recent matches; narrow your search"
 
     /// Uniform Type Identifiers that Spotlight can match in a file's content
     /// type tree. Kinds without a single fitting type (documents) and folders
     /// return an empty list and use extensions only.
-    static func contentTypes(for kind: FileSearchQuery.Kind) -> [String] {
+    nonisolated static func contentTypes(for kind: FileSearchQuery.Kind) -> [String] {
         switch kind {
         case .pdf: return ["com.adobe.pdf"]
         // public.image includes public.camera-raw-image (CR2, NEF, ARW, DNG).
@@ -282,7 +116,7 @@ public final class FileSearch: FileSearching {
     /// Accepts a Spotlight result when it passes every parsed filter. A file
     /// whose content type conforms to the kind's type is accepted even when
     /// its extension is not in the kind's extension list.
-    static func accepts(
+    nonisolated static func accepts(
         query: FileSearchQuery,
         name: String,
         path: String,
@@ -300,7 +134,7 @@ public final class FileSearch: FileSearching {
         guard !wanted.isEmpty, contentTypes().contains(where: wanted.contains) else { return false }
         if !query.nameQuery.isEmpty {
             let foldedName = FileSearchQuery.fold(name)
-            let allWords = query.nameQuery.split(separator: " ").allSatisfy { foldedName.contains(FileSearchQuery.fold(String($0))) }
+            let allWords = query.foldedWords.allSatisfy { foldedName.contains($0) }
             guard allWords else { return false }
         }
         if let interval = query.modifiedInterval(now: now, calendar: calendar) {
@@ -314,12 +148,13 @@ public final class FileSearch: FileSearching {
     /// cap, up to ``nameScanLimit`` results are checked by file name alone,
     /// and exact or prefix name matches are added, so an older file with the
     /// requested name is not lost behind many recent partial matches.
-    static func candidateIndices(
+    nonisolated static func candidateIndices(
         total: Int,
         recentLimit: Int,
         nameScanLimit: Int,
         extraLimit: Int,
         nameQuery: String,
+        cancelled: () -> Bool = { false },
         name: (Int) -> String?
     ) -> [Int] {
         let recent = min(max(0, total), max(0, recentLimit))
@@ -331,7 +166,8 @@ public final class FileSearch: FileSearching {
         guard !foldedQuery.isEmpty else { return indices }
         var extra = 0
         for index in recent..<end {
-            guard let candidate = name(index), nameRelevance(name: candidate, foldedQuery: foldedQuery) >= 0.95 else { continue }
+            guard !cancelled() else { return [] }
+            guard let candidate = name(index), FileSearchQuery.fold(candidate).hasPrefix(foldedQuery) else { continue }
             indices.append(index)
             extra += 1
             if extra >= extraLimit { break }
@@ -341,11 +177,11 @@ public final class FileSearch: FileSearching {
 
     /// Scores a file name: 1 for an exact match, 0.95 for a prefix, and up
     /// to 0.65 for matching words.
-    static func nameRelevance(name: String, nameQuery: String) -> Double {
+    nonisolated static func nameRelevance(name: String, nameQuery: String) -> Double {
         nameRelevance(name: name, foldedQuery: FileSearchQuery.fold(nameQuery))
     }
 
-    static func nameRelevance(name: String, foldedQuery: String) -> Double {
+    nonisolated static func nameRelevance(name: String, foldedQuery: String) -> Double {
         guard !foldedQuery.isEmpty else { return 0 }
         let foldedName = FileSearchQuery.fold(name)
         if foldedName == foldedQuery { return 1.0 }
@@ -356,7 +192,7 @@ public final class FileSearch: FileSearching {
         return 0.65 * Double(matched) / Double(words.count)
     }
 
-    private func normalizedScopes(_ folders: [String]) -> [URL] {
+    nonisolated static func normalizedScopes(_ folders: [String]) -> [URL] {
         var seen = Set<String>()
         return folders.compactMap { folder in
             let path = expandedPath(folder)
@@ -366,7 +202,7 @@ public final class FileSearch: FileSearching {
         }
     }
 
-    func effectiveScopes(for query: FileSearchQuery, configured: [URL]) -> [URL] {
+    nonisolated static func effectiveScopes(for query: FileSearchQuery, configured: [URL]) -> [URL] {
         guard let requested = requestedScope(for: query) else { return configured }
         var result: [URL] = []
         for root in configured {
@@ -382,7 +218,7 @@ public final class FileSearch: FileSearching {
         return result.filter { seen.insert($0.path).inserted }
     }
 
-    private func requestedScope(for query: FileSearchQuery) -> URL? {
+    nonisolated static func requestedScope(for query: FileSearchQuery) -> URL? {
         if let scopePath = query.scopePath {
             return URL(fileURLWithPath: expandedPath(scopePath)).standardizedFileURL.resolvingSymlinksInPath()
         }
@@ -396,22 +232,18 @@ public final class FileSearch: FileSearching {
         return URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(folder).standardizedFileURL.resolvingSymlinksInPath()
     }
 
-    private func expandedPath(_ value: String) -> String {
+    nonisolated static func expandedPath(_ value: String) -> String {
         if value.lowercased().hasPrefix("file://"), let url = URL(string: value) { return url.path }
         if value == "~" { return NSHomeDirectory() }
         if value.hasPrefix("~/") { return NSHomeDirectory() + String(value.dropFirst(1)) }
         return value
     }
 
-    private func isInsideConfiguredScope(_ path: String, scopes: [URL]) -> Bool {
-        isInsideAnyScope(path, scopes: scopes)
-    }
-
-    private func isInsideAnyScope(_ path: String, scopes: [URL]) -> Bool {
+    nonisolated static func isInsideAnyScope(_ path: String, scopes: [URL]) -> Bool {
         scopes.contains { isInside(path, $0.path) }
     }
 
-    private func isInside(_ path: String, _ root: String) -> Bool {
+    nonisolated static func isInside(_ path: String, _ root: String) -> Bool {
         path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
     }
 

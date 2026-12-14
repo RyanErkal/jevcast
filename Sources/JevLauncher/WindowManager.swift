@@ -58,7 +58,8 @@ public final class WindowManager {
         AXIsProcessTrusted()
     }
 
-    private struct CapturedTarget {
+    /// Immutable AX references cross to the main actor once, after the lookup finishes.
+    struct CapturedTarget: @unchecked Sendable {
         let pid: pid_t
         let application: AXUIElement
         let window: AXUIElement
@@ -116,7 +117,6 @@ public final class WindowManager {
     private nonisolated static let sizeRetries = 3
     private nonisolated static let sizeRetryDelay: useconds_t = 25_000
 
-    private var capturedTarget: CapturedTarget?
     private var history = WindowUndoHistory<WindowKey, AXUIElement>()
     private var edgeMonitor: Any?
     private var edgeDragMonitor: Any?
@@ -138,28 +138,31 @@ public final class WindowManager {
         ] as CFDictionary)
     }
 
-    /// Captures the currently focused application window before the launcher
-    /// panel takes focus. The captured target is intentionally a single window,
-    /// so later actions cannot accidentally operate on every Space.
-    public func clearTarget() { capturedTarget = nil }
+    /// Each launcher session owns one lookup. A workflow can retain its original
+    /// capture after dismissal without sharing mutable state with the next session.
+    typealias Capture = Task<CapturedTarget?, Never>
 
-    public func captureTarget(appPID: pid_t? = nil) {
-        capturedTarget = nil
-        guard Self.hasPermission,
-              let pid = appPID ?? NSWorkspace.shared.frontmostApplication?.processIdentifier,
-              pid != ProcessInfo.processInfo.processIdentifier else { return }
-        let application = applicationElement(pid, timeout: 0.15)
-        guard let window = axElement(attribute(application, AXAttribute.focusedWindow)) else { return }
-        // Eligibility is checked again on execution. Avoid repeated AX/CG reads on open.
-        capturedTarget = CapturedTarget(pid: pid, application: application, window: window)
+    nonisolated static func captureTarget(appPID: pid_t,
+                                         lookup: @escaping @Sendable (pid_t) -> CapturedTarget? = { readTarget($0) }) -> Capture {
+        Task.detached(priority: .userInitiated) { lookup(appPID) }
     }
 
-    public func execute(_ action: WindowAction, appPID: pid_t? = nil, cycle: Bool = false) throws {
+    nonisolated private static func readTarget(_ pid: pid_t) -> CapturedTarget? {
+        guard pid != getpid(), AXIsProcessTrusted() else { return nil }
+        let application = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(application, 0.15)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(application, kAXFocusedWindowAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return CapturedTarget(pid: pid, application: application, window: value as! AXUIElement)
+    }
+
+    func execute(_ action: WindowAction, appPID: pid_t? = nil, captured: CapturedTarget? = nil, cycle: Bool = false) throws {
         guard Self.hasPermission else { throw WindowManagerError.accessibilityPermissionRequired }
 
         visibleSnapshot = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]
         defer { visibleSnapshot = nil }
-        let target = try target(for: appPID)
+        let target = try target(for: appPID, capturedTarget: captured)
         // Only an uninterrupted run of the same cycling shortcut keeps its step.
         let previousCycle = shortcutCycle
         shortcutCycle = nil
@@ -414,7 +417,7 @@ public final class WindowManager {
         }
     }
 
-    private func target(for pid: pid_t?) throws -> WindowRecord {
+    private func target(for pid: pid_t?, capturedTarget: CapturedTarget?) throws -> WindowRecord {
         if let pid {
             let application = applicationElement(pid)
             let candidates = visibleWindows(in: application, pid: pid)
@@ -589,9 +592,9 @@ public final class WindowManager {
         }
     }
 
-    private func applicationElement(_ pid: pid_t, timeout: Float = WindowManager.messagingTimeout) -> AXUIElement {
+    private func applicationElement(_ pid: pid_t) -> AXUIElement {
         let element = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(element, timeout)
+        AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
         return element
     }
 

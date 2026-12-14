@@ -1,7 +1,7 @@
 import AppKit
 import Combine
 
-struct AppEntry: Codable, Identifiable, Sendable {
+struct AppEntry: Codable, Identifiable, Equatable, Sendable {
     let path: String
     let name: String
     let bundleID: String?
@@ -16,6 +16,8 @@ final class AppCatalogue: ObservableObject {
     @Published private(set) var entries: [AppEntry] = []
     @Published private(set) var scanning = false
     private(set) var runningApplications: [NSRunningApplication] = []
+    private(set) var runningPaths: Set<String> = []
+
     private var task: Task<Void, Never>?
     private let rescan = CatalogueDebouncer(delay: .seconds(1))
     private var sources: [DispatchSourceFileSystemObject] = []
@@ -32,16 +34,22 @@ final class AppCatalogue: ObservableObject {
         if loadCache, let cacheURL, let data = try? Data(contentsOf: cacheURL), let cached = try? JSONDecoder().decode([AppEntry].self, from: data) {
             entries = cached
         }
-        runningApplications = NSWorkspace.shared.runningApplications
+        updateRunningApps()
         for event in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
             runningTokens.append(NSWorkspace.shared.notificationCenter.addObserver(forName: event, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in
-                    self?.runningApplications = NSWorkspace.shared.runningApplications
+                    self?.updateRunningApps()
                     self?.objectWillChange.send()
                 }
             })
         }
     }
+
+    private func updateRunningApps() {
+        runningApplications = NSWorkspace.shared.runningApplications
+        runningPaths = Set(runningApplications.compactMap { $0.bundleURL?.path })
+    }
+
     func refresh(extra: [String]) {
         extraFolders = extra
         rescan.cancel()

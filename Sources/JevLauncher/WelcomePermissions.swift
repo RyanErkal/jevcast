@@ -10,7 +10,7 @@ struct WelcomePermissionsPage: View {
     let speech: SpeechService
     @State private var asking = false
     @State private var promptable = WelcomePermissions.promptable()
-    private let refresh = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
+    @Environment(\.permissionRefresh) private var refresh
 
     var body: some View {
         VStack(spacing: 0) {

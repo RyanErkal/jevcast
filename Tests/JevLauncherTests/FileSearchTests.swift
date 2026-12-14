@@ -3,8 +3,49 @@ import LauncherCore
 @testable import JevLauncher
 
 final class FileSearchTests: XCTestCase {
+    func testOlderNameScanStopsMidBatch() {
+        var reads = 0
+        let indices = FileSearch.candidateIndices(total: 9_000, recentLimit: 640, nameScanLimit: 8_000,
+                                                  extraLimit: 40, nameQuery: "report", cancelled: { reads == 6 }) { _ in
+            reads += 1
+            return "annual report"
+        }
+        XCTAssertEqual(reads, 6)
+        XCTAssertTrue(indices.isEmpty)
+    }
+
+    func testMetadataGatheringAndFinalSnapshotRunOffMain() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        let finished = expectation(description: "Spotlight finished in an empty test folder")
+        let worker = FileSearchRequest(queue: queue) { status, _ in
+            XCTAssertFalse(Thread.isMainThread)
+            XCTAssertTrue(OperationQueue.current === queue)
+            if status.hasPrefix("No indexed matches") { finished.fulfill() }
+            if status == "File search could not start." { XCTFail("Spotlight failed to start") }
+        }
+        defer { worker.cancel() }
+        worker.start("find file " + UUID().uuidString, folders: [root.path])
+        await fulfillment(of: [finished], timeout: 5)
+    }
+
+    @MainActor func testReplacedRequestDoesNotPublishQueuedResults() async throws {
+        let search = FileSearch()
+        let latest = expectation(description: "Latest completion")
+        search.search("old", folders: []) { _ in XCTFail("Cancelled request published") }
+        search.search("new", folders: []) { entries in
+            XCTAssertTrue(Thread.isMainThread)
+            XCTAssertTrue(entries.isEmpty)
+            latest.fulfill()
+        }
+        await fulfillment(of: [latest], timeout: 3)
+    }
+
     @MainActor func testSingleWordPredicateIsNotASingleChildCompound() {
-        let predicate = FileSearch().predicate(for: FileSearchQuery(text: "invoice"))
+        let predicate = FileSearch.predicate(for: FileSearchQuery(text: "invoice"))
         XCTAssertFalse(predicate is NSCompoundPredicate)
         XCTAssertTrue(predicate.evaluate(with: [NSMetadataItemFSNameKey: "invoice.pdf"]))
     }
@@ -12,22 +53,22 @@ final class FileSearchTests: XCTestCase {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         let now = Date(timeIntervalSince1970: 1_700_000_000)
-        let predicate = FileSearch().predicate(for: FileSearchQuery(text: "kind:pdf modified:today"), now: now, calendar: calendar)
+        let predicate = FileSearch.predicate(for: FileSearchQuery(text: "kind:pdf modified:today"), now: now, calendar: calendar)
         XCTAssertTrue(predicate.evaluate(with: [NSMetadataItemFSNameKey: "invoice.pdf", NSMetadataItemFSContentChangeDateKey: now]))
         XCTAssertFalse(predicate.evaluate(with: [NSMetadataItemFSNameKey: "photo.png", NSMetadataItemFSContentChangeDateKey: now]))
         XCTAssertFalse(predicate.evaluate(with: [NSMetadataItemFSNameKey: "invoice.pdf", NSMetadataItemFSContentChangeDateKey: now.addingTimeInterval(-86400)]))
     }
     @MainActor func testRequestedFolderNarrowsConfiguredHome() {
         let home = URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath()
-        let scopes = FileSearch().effectiveScopes(for: FileSearchQuery(text: "in:downloads"), configured: [home])
+        let scopes = FileSearch.effectiveScopes(for: FileSearchQuery(text: "in:downloads"), configured: [home])
         XCTAssertEqual(scopes, [home.appendingPathComponent("Downloads").resolvingSymlinksInPath()])
     }
     @MainActor func testBroaderRequestedScopeCannotExpandConfiguredFolder() {
         let root = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Downloads/JevScopeTest")
-        let scopes = FileSearch().effectiveScopes(for: FileSearchQuery(text: "in:downloads"), configured: [root])
+        let scopes = FileSearch.effectiveScopes(for: FileSearchQuery(text: "in:downloads"), configured: [root])
         XCTAssertEqual(scopes, [root])
     }
-    @MainActor func testDirectPathCannotEscapeConfiguredFolderThroughParentOrSymlink() throws {
+    @MainActor func testDirectPathCannotEscapeConfiguredFolderThroughParentOrSymlink() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let allowed = root.appendingPathComponent("allowed")
         try FileManager.default.createDirectory(at: allowed, withIntermediateDirectories: true)
@@ -37,21 +78,24 @@ final class FileSearchTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: allowed.appendingPathComponent("link.txt"), withDestinationURL: outside)
         let search = FileSearch()
         for path in [allowed.path + "/../outside.txt", allowed.path + "/link.txt"] {
-            var returned: [FileEntry]?
-            search.search("\"" + path + "\"", folders: [allowed.path]) { returned = $0 }
-            XCTAssertEqual(returned, [])
+            let done = expectation(description: "Rejected outside scope")
+            search.search("\"" + path + "\"", folders: [allowed.path]) { results in
+                XCTAssertEqual(results, [])
+                done.fulfill()
+            }
+            await fulfillment(of: [done], timeout: 3)
         }
     }
     @MainActor func testKindsWithATypeUseTheContentTypeTree() {
-        let image = FileSearch().predicate(for: FileSearchQuery(text: "kind:image"))
+        let image = FileSearch.predicate(for: FileSearchQuery(text: "kind:image"))
         XCTAssertTrue(image.predicateFormat.contains("kMDItemContentTypeTree == \"public.image\""), image.predicateFormat)
         XCTAssertTrue(image.evaluate(with: [NSMetadataItemFSNameKey: "photo.png"]))
-        let pdf = FileSearch().predicate(for: FileSearchQuery(text: "kind:pdf"))
+        let pdf = FileSearch.predicate(for: FileSearchQuery(text: "kind:pdf"))
         XCTAssertTrue(pdf.predicateFormat.contains("com.adobe.pdf"))
         XCTAssertEqual(FileSearch.contentTypes(for: .video), ["public.movie"])
         XCTAssertEqual(FileSearch.contentTypes(for: .audio), ["public.audio"])
         XCTAssertEqual(FileSearch.contentTypes(for: .document), [])
-        let folder = FileSearch().predicate(for: FileSearchQuery(text: "kind:folder"))
+        let folder = FileSearch.predicate(for: FileSearchQuery(text: "kind:folder"))
         XCTAssertFalse(folder.predicateFormat.contains("kMDItemContentTypeTree"))
     }
     @MainActor func testContentTypeAcceptsUnlistedRawExtensionButKeepsOtherFilters() {

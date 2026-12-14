@@ -6,38 +6,55 @@ import LauncherCore
 extension LauncherModel {
     // MARK: Modes that replace the normal list
 
-    /// Rows for a query that asks for one kind of thing only, or nil for a normal search.
-    func exclusiveRows(_ q: String) -> [LauncherResult]? {
+    private enum ExclusiveSearch {
+        case prefix(PrefixQuery), symbols(String), timers, answers
+    }
+
+    private func exclusiveSearch(_ q: String) -> ExclusiveSearch? {
         guard !isFileSearch else { return nil }
-        if let prefix = Self.prefix(for: q) { return prefixRows(prefix) }
-        if let search = Symbols.query(q) {
+        if let prefix = Self.prefix(for: q) { return .prefix(prefix) }
+        if let search = Symbols.query(q) { return .symbols(search) }
+        let lower = q.lowercased()
+        if ["timers", "timer list", "my timers", "cancel timer", "cancel timers"].contains(lower) { return .timers }
+        if ["ans", "answers", "calc history", "calculator history", "history"].contains(lower), !answers.isEmpty { return .answers }
+        return nil
+    }
+
+    /// Only mixed results display apps. Menus and context need at least three characters.
+    func usesMixedResults(minimumLength: Int = 1) -> Bool {
+        guard page == nil, !isComposingSearch, !isFileSearch, !isClipboardSearch else { return false }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return q.count >= minimumLength && exclusiveSearch(q) == nil
+    }
+
+    func exclusiveRows(_ q: String) -> [LauncherResult]? {
+        switch exclusiveSearch(q) {
+        case .none: return nil
+        case .prefix(let prefix): return prefixRows(prefix)
+        case .symbols(let search):
             return Symbols.search(search).enumerated().map { index, entry in
                 LauncherResult(id: "symbol:" + entry.character, title: entry.character + "  " + entry.name.capitalized,
                                detail: "Return copies · ⇧Return pastes", symbol: "face.smiling", action: .copy(entry.character), score: 1000 - Double(index))
             }
-        }
-        let lower = q.lowercased()
-        if ["timers", "timer list", "my timers", "cancel timer", "cancel timers"].contains(lower) {
+        case .timers:
             return timers.active.enumerated().map { index, timer in
                 LauncherResult(id: "cancel:" + timer.id, title: "Cancel " + timer.title,
                                detail: "Ends " + timer.fires.formatted(date: .omitted, time: .shortened),
                                symbol: "timer", action: .cancelTimer(timer.id), score: 1000 - Double(index))
             }
-        }
-        if ["ans", "answers", "calc history", "calculator history", "history"].contains(lower), !answers.isEmpty {
+        case .answers:
             return answers.enumerated().map { index, answer in
                 LauncherResult(id: "answer:\(index)", title: answer, detail: index == 0 ? "Last answer · use “ans” in a sum" : "Earlier answer",
                                symbol: "equal.square", action: .copy(answer), score: 1000 - Double(index))
             }
         }
-        return nil
     }
 
     // MARK: Extra rows in a normal search
 
     func extraRows(_ q: String, query: SearchRanking.Query? = nil) -> [LauncherResult] {
         let query = query ?? SearchRanking.Query(q)
-        var rows = tailnetPageRows(q)
+        var rows = tailnetPageRows(query)
         for workflow in preferences.workflows {
             guard let score = appSearchIndex.scoreAction(id: "workflow:" + workflow.id, title: workflow.name, query: query) else { continue }
             rows.append(workflowRow(workflow, score: score * 100))
@@ -64,9 +81,9 @@ extension LauncherModel {
         }
         if let row = naturalQuicklinkRow(q) { rows.append(row) }
         if let create = CreateQuery.parse(q) { rows.append(createRow(create)) }
-        rows += contextRows(q) + askRows(q) + taskRows(q)
+        rows += contextRows(q, query: query) + askRows(q) + taskRows(q)
         if let custom = customSelectionRow(q) { rows.append(custom) }
-        if let keys = keyboardShortcutsRow(q) { rows.append(keys) }
+        if let keys = keyboardShortcutsRow(query) { rows.append(keys) }
         return rows
     }
 
@@ -117,7 +134,7 @@ extension LauncherModel {
 
     /// An installed app that is not running, named in the query as whole words.
     func namedClosedApp(in q: String, aliasesByApp: [String: [String]]? = nil) -> AppEntry? {
-        let running = Set(catalogue.runningApplications.compactMap(\.bundleURL).map(\.path))
+        let running = catalogue.runningPaths
         let apps = catalogue.entries.filter { $0.launchURL == nil && !running.contains($0.path) }
         let aliasesByApp = aliasesByApp ?? self.aliasesByApp
         let names = apps.map { (name: $0.name, aliases: aliasesByApp[$0.id] ?? []) }
@@ -133,7 +150,7 @@ extension LauncherModel {
 
     /// "notes left half" when Notes is not running: open Notes, then arrange it.
     func compoundRows(_ q: String, among rows: [LauncherResult], aliasesByApp: [String: [String]]? = nil) -> [LauncherResult] {
-        guard q.contains(" "), let app = namedClosedApp(in: q, aliasesByApp: aliasesByApp), let action = namedWindowAction(in: q) else { return [] }
+        guard q.contains(" "), let action = namedWindowAction(in: q), let app = namedClosedApp(in: q, aliasesByApp: aliasesByApp) else { return [] }
         let windowScore = rows.first { $0.id == "window:" + action.rawValue }?.score ?? 90
         return [compoundRow(app, action, score: max(windowScore, 90) + 2)]
     }
@@ -146,7 +163,7 @@ extension LauncherModel {
             return compoundRow(app, action, score: row.score)
         case .app(let app) where app.launchURL == nil:
             guard let action = namedWindowAction(in: query) else { return nil }
-            let running = catalogue.runningApplications.contains { $0.bundleURL?.path == app.path }
+            let running = catalogue.runningPaths.contains(app.path)
             return running ? nil : compoundRow(app, action, score: row.score)
         default: return nil
         }
@@ -224,7 +241,7 @@ extension LauncherModel {
 
     /// Runs each step in order. A window step arranges the app the step before it opened.
     func run(_ workflow: Workflow) {
-        Task { @MainActor [weak self] in
+        Task { @MainActor [weak self, capture = windowCapture] in
             guard let self else { return }
             var lastApp: (pid: pid_t, name: String)?
             for step in workflow.steps {
@@ -241,7 +258,7 @@ extension LauncherModel {
                     case .window:
                         guard let action = WindowAction(rawValue: step.value) else { continue }
                         if let lastApp { await self.arrangeWhenReady(action, pid: lastApp.pid, appName: lastApp.name) }
-                        else { try self.windows.execute(action, appPID: nil) }
+                        else { try self.windows.execute(action, captured: await capture?.value) }
                     case .command:
                         guard let command = SystemCommands.command(id: step.value) else { continue }
                         _ = try await CommandRunner.run(command)
@@ -272,8 +289,9 @@ extension LauncherModel {
         menuTask = Task { [weak self] in
             let found = await MenuScanner.scan(pid: app.processIdentifier, appName: name)
             guard !Task.isCancelled, let self, self.visible, self.visibleSession == session else { return }
+            guard !found.isEmpty else { return }
             self.menuCommands = found
-            if !self.query.isEmpty { self.rebuild() }
+            if self.usesMixedResults(minimumLength: 3) { self.rebuild() }
         }
     }
 

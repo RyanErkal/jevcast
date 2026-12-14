@@ -4,10 +4,30 @@ import LauncherCore
 
 /// "This": the page, files, or text in front when the launcher opened. It stays on this Mac.
 /// Only an AI writing action that the user turns on in Settings can send any of it.
-enum FrontContext: Equatable {
-    case page(title: String, url: String, browser: String)
+enum FrontContext: Equatable, Sendable {
+    struct Destination: Equatable, Sendable {
+        let browser: Browser
+        let application: URL
+    }
+
+    struct Selection: Equatable, Sendable {
+        let text: String
+        let summary: String
+        let fitsWritingLimit: Bool
+
+        init(_ text: String) {
+            self.text = text
+            // Match split's first nonempty line without making a substring for every line.
+            let head = text.drop(while: \.isNewline).prefix(61).prefix(while: { !$0.isNewline })
+            let line = head.isEmpty ? text.prefix(61) : head
+            summary = "“" + String(line.prefix(60)) + (line.count > 60 ? "…" : "") + "”"
+            fitsWritingLimit = text.prefix(AIWritingRequest.maxText + 1).count <= AIWritingRequest.maxText
+        }
+    }
+
+    case page(title: String, url: String, destinations: [Destination])
     case files([String])
-    case text(String, app: String)
+    case text(Selection, app: String)
 
     /// Reads the front app's context. Returns nil quickly when there is nothing useful.
     /// Apple Events go only to an app Jevcast may already control, unless `mayAsk` is set
@@ -28,7 +48,16 @@ enum FrontContext: Equatable {
         if allowed, let browser = Browser.named(bundleID) {
             let output = (try? await AppleScript.run(TabScripts.frontTab(browser), app: browser.bundleID, name: browser.name, timeout: limit)) ?? ""
             let parts = output.trimmingCharacters(in: .newlines).components(separatedBy: TabScripts.field)
-            if parts.count == 2, !parts[1].isEmpty { return .page(title: parts[0], url: parts[1], browser: bundleID) }
+            if parts.count == 2, !parts[1].isEmpty {
+                let destinations = await Task.detached(priority: .userInitiated) {
+                    Browser.all.compactMap { browser -> Destination? in
+                        guard browser.bundleID != bundleID,
+                              let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: browser.bundleID) else { return nil }
+                        return Destination(browser: browser, application: app)
+                    }
+                }.value
+                return .page(title: parts[0], url: parts[1], destinations: destinations)
+            }
         }
         if allowed, bundleID == "com.apple.finder" {
             let script = """
@@ -46,7 +75,7 @@ enum FrontContext: Equatable {
             let paths = output.components(separatedBy: TabScripts.record).map { $0.trimmingCharacters(in: .newlines) }.filter { !$0.isEmpty }
             if !paths.isEmpty { return .files(paths) }
         }
-        if let text = await selectedText(pid: app.processIdentifier), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if let text = await selectedText(pid: app.processIdentifier) {
             return .text(text, app: app.localizedName ?? "the app")
         }
         return nil
@@ -54,9 +83,9 @@ enum FrontContext: Equatable {
 
     /// The selected text in an app's focused element, through Accessibility, read off the main thread
     /// so a slow front app never stalls the user's first keystroke.
-    static func selectedText(pid: pid_t) async -> String? {
+    static func selectedText(pid: pid_t) async -> Selection? {
         guard AXIsProcessTrusted() else { return nil }
-        return await Task.detached(priority: .userInitiated) { () -> String? in
+        return await Task.detached(priority: .userInitiated) { () -> Selection? in
             let app = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(app, 0.25)
             var focused: CFTypeRef?
@@ -68,7 +97,10 @@ enum FrontContext: Equatable {
             var selected: CFTypeRef?
             guard AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &selected) == .success else { return nil }
             // The whole selection is kept, so a rewrite never replaces more than the writing model saw.
-            return (selected as? String).map { String($0.prefix(1_000_000)) }
+            guard let value = selected as? String else { return nil }
+            let text = String(value.prefix(1_000_000))
+            guard text.contains(where: { !$0.isWhitespace }) else { return nil }
+            return Selection(text)
         }.value
     }
 
@@ -79,9 +111,7 @@ enum FrontContext: Equatable {
         case .files(let paths):
             let names = paths.prefix(3).map { ($0 as NSString).lastPathComponent }
             return names.joined(separator: ", ") + (paths.count > 3 ? " and \(paths.count - 3) more" : "")
-        case .text(let text, _):
-            let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
-            return "“" + (line.count > 60 ? String(line.prefix(60)) + "…" : line) + "”"
+        case .text(let selection, _): return selection.summary
         }
     }
 }
@@ -91,14 +121,14 @@ extension LauncherModel {
 
     /// Rows that act on "this". A normal search matches their titles, below apps and commands;
     /// the word "this" lists them all.
-    func contextRows(_ q: String) -> [LauncherResult] {
-        guard let frontContext else { return [] }
+    func contextRows(_ q: String, query: SearchRanking.Query) -> [LauncherResult] {
+        guard q.count >= 3, let frontContext else { return [] }
         let lower = q.lowercased()
         let all = contextActions(frontContext)
         let showAll = Self.thisWords.contains(lower)
         return all.compactMap { row in
             if showAll { var row = row; row.score = 1600 - Double(all.firstIndex { $0.id == row.id } ?? 0); return row }
-            guard lower.count >= 3, let score = SearchRanking.score(query: q, title: row.title) else { return nil }
+            guard let score = appSearchIndex.scoreAction(id: row.id, title: row.title, query: query) else { return nil }
             var row = row; row.score = score * 100 - 2; return row
         }
     }
@@ -114,7 +144,7 @@ extension LauncherModel {
         }
         var rows: [LauncherResult] = []
         switch context {
-        case .page(let title, let url, let browser):
+        case .page(let title, let url, let destinations):
             rows.append(row("copy-link", "Copy Link to This Page", "link", jev: "Copy the URL of the page open in the browser",
                             verb: Verb(title: "Copy Link", after: .close) { copyText(url); return nil }))
             rows.append(row("copy-markdown", "Copy This Page as a Markdown Link", "link", jev: "Copy the open page as a Markdown link",
@@ -125,8 +155,9 @@ extension LauncherModel {
                                                                        date: Self.tomorrowMorning(), hasTime: true), url: URL(string: url))
                                 return nil
                             }))
-            for other in Browser.all where other.bundleID != browser {
-                guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: other.bundleID), let link = URL(string: url) else { continue }
+            for destination in destinations {
+                let other = destination.browser, app = destination.application
+                guard let link = URL(string: url) else { continue }
                 rows.append(row("open-in:" + other.bundleID, "Open This Page in \(other.name)", "arrow.up.forward.app",
                                 jev: "Open the current web page in the \(other.name) browser",
                                 verb: Verb(title: "Open") {
@@ -147,7 +178,8 @@ extension LauncherModel {
                                                            url: paths.count == 1 ? URL(fileURLWithPath: paths[0]) : nil)
                                 return nil
                             }))
-        case .text(let text, _):
+        case .text(let selection, _):
+            let text = selection.text
             rows.append(row("search-text", "Search the Web for Selected Text", "magnifyingglass", jev: "Search the web for the text selected in the front app",
                             verb: Verb(title: "Search") {
                                 var components = URLComponents(string: self.preferences.webEngine == "DuckDuckGo" ? "https://duckduckgo.com/" : "https://www.google.com/search")!
@@ -212,8 +244,13 @@ extension LauncherModel {
             let context = await FrontContext.capture(from: app, mayAsk: asks)
             // Only the newest read counts, so a slow earlier one cannot overwrite it.
             guard let self, self.visible, self.visibleSession == current, self.contextRead == read else { return }
-            if context != nil || self.frontContext == nil { self.frontContext = context }
-            if !self.query.isEmpty { self.rebuild() }
+            self.acceptContext(context)
         }
+    }
+
+    func acceptContext(_ context: FrontContext?) {
+        guard let context, context != frontContext else { return }
+        frontContext = context
+        if usesMixedResults(minimumLength: 3) { rebuild() }
     }
 }

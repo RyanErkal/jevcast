@@ -452,11 +452,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
             if let id { windowHotkeyIDs.append(id) } else { status.windowHotkeyMessage = "One or more window shortcuts are in use by another app." }
         }
     }
-    /// The window shortcut path, shared by ⌃⌥⌘ shortcuts and the Hyper key.
+    private var windowShortcut: Task<Void, Never>?
+
+    /// Capture at key-down, then apply cycling shortcuts in the order they arrived.
     private func performWindowAction(_ action: WindowAction) {
-        if !panel.isVisible { model.windows.captureTarget() }
-        do { try model.windows.execute(action, cycle: true) }
-        catch { show(); model.message = error.localizedDescription }
+        let capture = panel.isVisible ? model.windowCapture : NSWorkspace.shared.frontmostApplication.map {
+            WindowManager.captureTarget(appPID: $0.processIdentifier)
+        }
+        windowShortcut = Task { [weak self, previous = windowShortcut] in
+            await previous?.value
+            let target = await capture?.value
+            guard let self else { return }
+            do { try model.windows.execute(action, captured: target, cycle: true) }
+            catch { show(); model.message = error.localizedDescription }
+        }
     }
     /// Runs a Hyper key action. Built-in IDs are checked against the fixed list; nothing else runs.
     private func performHyper(_ action: HyperAction, flags: CGEventFlags) {

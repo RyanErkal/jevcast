@@ -82,7 +82,7 @@ enum SourcePermissionRowKind: CaseIterable, Identifiable {
 struct SourcePermissionRow: View {
     let kind: SourcePermissionRowKind
     @State private var granted: Bool?
-    private let refresh = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
+    @Environment(\.permissionRefresh) private var refresh
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: granted == true ? "checkmark.circle.fill" : granted == nil ? "questionmark.circle" : "circle")

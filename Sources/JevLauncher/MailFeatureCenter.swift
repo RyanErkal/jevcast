@@ -147,7 +147,8 @@ final class MailFeatureCenter: ObservableObject {
                 known = Set(incoming.map(\.id))
                 let notices = (didBaseline ? fresh : incoming).map { MailNotificationMessage(id: $0.id, accountID: $0.accountID, sender: $0.from,
                     subject: $0.subject, receivedAt: $0.receivedAt, isRead: $0.isRead) }
-                notifications.observe(notices, initialLoad: !didBaseline, accounts: Set(snapshot.boxes.map(\.accountID)))
+                await notifications.observe(notices, initialLoad: !didBaseline, accounts: Set(snapshot.boxes.map(\.accountID)))
+                try Task.checkCancellation()
                 if didBaseline && !fresh.isEmpty { rules.reload(); _ = await rules.applyNew(fresh) }
                 didBaseline = true
                 let identities = NativeMailCenter.loadAccounts().map(MailAccountIdentity.init)

@@ -5,7 +5,8 @@ import SwiftUI
 /// menu bar can hide its icon behind the notch, so this is the first contact.
 /// It opens once by itself; Help › Welcome Guide opens it again.
 @MainActor
-final class WelcomeWindow: NSWindowController, NSWindowDelegate {
+final class WelcomeWindow: NSWindowController {
+    private let permissions = PermissionRefresh()
     static let size = NSSize(width: 540, height: 600)
 
     init(preferences: Preferences, model: LauncherModel, status: LauncherStatus, page: WelcomePage = .welcome,
@@ -17,6 +18,7 @@ final class WelcomeWindow: NSWindowController, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.title = "Welcome to \(AppIdentity.name)"
         super.init(window: window)
+        window.delegate = permissions
         let view = WelcomeView(preferences: preferences, windows: model.windows, speech: model.speech, status: status, page: page,
                                changed: changed,
                                openSettings: { [weak self] tab in self?.close(); openSettings(tab) },
@@ -24,7 +26,8 @@ final class WelcomeWindow: NSWindowController, NSWindowDelegate {
                                done: { [weak self] in self?.close() })
         // A short screen gets a shorter window; each step's form scrolls inside it, and the footer stays visible.
         let height = min(Self.size.height, (NSScreen.main?.visibleFrame.height ?? 800) - 80)
-        window.contentView = NSHostingView(rootView: view.frame(width: Self.size.width, height: height))
+        window.contentView = NSHostingView(rootView: view.frame(width: Self.size.width, height: height)
+            .environment(\.permissionRefresh, permissions.updates))
         window.center()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

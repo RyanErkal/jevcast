@@ -34,6 +34,13 @@ public struct MailNotificationSettings: Codable, Equatable, Sendable {
         return valid(quietStartMinute) && valid(quietEndMinute) && ((quietStartMinute == nil) == (quietEndMinute == nil))
     }
 
+    public func decision(for message: MailNotificationMessage, now: Date, calendar: Calendar) -> MailNotificationDecision {
+        guard enabledAccounts.contains(message.accountID) else { return .suppress(.disabledAccount) }
+        if message.isRead, unreadOnlyAccounts?.contains(message.accountID) == true { return .suppress(.alreadyRead) }
+        if quietHoursContain(now, calendar: calendar) { return .suppress(.quietHours) }
+        return .deliver(MailNotificationNotice(source: message, privatePreview: privatePreviews))
+    }
+
     public func quietHoursContain(_ date: Date, calendar: Calendar = .current) -> Bool {
         guard let start = quietStartMinute, let end = quietEndMinute else { return false }
         let comps = calendar.dateComponents([.hour, .minute], from: date)
@@ -109,20 +116,27 @@ public final class MailNotificationLedger: @unchecked Sendable {
 
     public let url: URL
     public private(set) var loadError: String?
-    public private(set) var persistenceError: String?
+    public var persistenceError: String? { lock.withLock { lastError } }
+    private var lastError: String?
     private var state: State
     private let lock = NSLock()
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
 
-    public init(url: URL) {
+    private let write: @Sendable (Data, URL) throws -> Void
+
+    public convenience init(url: URL) {
+        self.init(url: url, write: { try SecureFile.write($0, to: $1) })
+    }
+
+    init(url: URL, write: @escaping @Sendable (Data, URL) throws -> Void) {
+        self.write = write
         self.url = url
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]; encoder.dateEncodingStrategy = .deferredToDate
         self.encoder = encoder
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .deferredToDate
         self.decoder = decoder
         self.loadError = nil
-        self.persistenceError = nil
         if !FileManager.default.fileExists(atPath: url.deletingLastPathComponent().path) {
             self.state = State()
         } else {
@@ -146,36 +160,50 @@ public final class MailNotificationLedger: @unchecked Sendable {
     /// sync or for a history download, even when the store already has another account baseline.
     public func decide(_ message: MailNotificationMessage, settings: MailNotificationSettings,
                        now: Date = Date(), initialLoad: Bool = false, calendar: Calendar = .current) -> MailNotificationDecision {
-        lock.lock(); defer { lock.unlock() }
-        guard loadError == nil else { return .suppress(.persistenceFailure) }
-        guard settings.enabledAccounts.contains(message.accountID) else { return .suppress(.disabledAccount) }
-        if initialLoad || state.baselines[message.accountID] == nil {
-            establishBaselineLocked(accountID: message.accountID, messages: [message], at: now)
-            guard persistLocked() else { return .suppress(.persistenceFailure) }
-            return .suppress(.initialHistory)
-        }
-        if state.seen[message.accountID, default: []].contains(message.id) { return .suppress(.duplicate) }
-        state.seen[message.accountID, default: []].insert(message.id)
-        let baseline = state.baselines[message.accountID]!
-        let decision: MailNotificationDecision
-        if message.receivedAt < baseline.establishedAt {
-            decision = .suppress(.oldHistory)
-        } else if message.isRead, settings.unreadOnlyAccounts?.contains(message.accountID) == true {
-            decision = .suppress(.alreadyRead)
-        } else if settings.quietHoursContain(now, calendar: calendar) {
-            decision = .suppress(.quietHours)
-        } else {
-            decision = .deliver(MailNotificationNotice(source: message, privatePreview: settings.privatePreviews))
-        }
-        guard persistLocked() else { return .suppress(.persistenceFailure) }
-        return decision
+        decideBatch([message], settings: settings, now: now, initialLoad: initialLoad, calendar: calendar)[0]
     }
 
-    /// Baselines a complete fetched batch in one write. This is useful when history loads in pages.
-    @discardableResult public func establishBaseline(accountID: String, messages: [MailNotificationMessage], at date: Date = Date()) -> Bool {
+    /// All new identities in one sync pass become durable together, before any delivery.
+    public func decideBatch(_ messages: [MailNotificationMessage], settings: MailNotificationSettings,
+                            now: Date = Date(), initialLoad: Bool = false, calendar: Calendar = .current) -> [MailNotificationDecision] {
         lock.lock(); defer { lock.unlock() }
-        establishBaselineLocked(accountID: accountID, messages: messages, at: date)
-        return persistLocked()
+        let original = state
+        var changed = false
+        let decisions = messages.map { message -> MailNotificationDecision in
+            guard loadError == nil else { return .suppress(.persistenceFailure) }
+            guard settings.enabledAccounts.contains(message.accountID) else { return .suppress(.disabledAccount) }
+            guard !initialLoad, let baseline = state.baselines[message.accountID] else {
+                establishBaselineLocked(accountID: message.accountID, messages: [message], at: now)
+                changed = true
+                return .suppress(.initialHistory)
+            }
+            guard !state.seen[message.accountID, default: []].contains(message.id) else { return .suppress(.duplicate) }
+            state.seen[message.accountID, default: []].insert(message.id)
+            changed = true
+            if message.receivedAt < baseline.establishedAt { return .suppress(.oldHistory) }
+            return settings.decision(for: message, now: now, calendar: calendar)
+        }
+        guard !changed || persistLocked() else {
+            state = original
+            return Array(repeating: .suppress(.persistenceFailure), count: messages.count)
+        }
+        return decisions
+    }
+
+    @discardableResult public func establishBaseline(accountID: String, messages: [MailNotificationMessage], at date: Date = Date()) -> Bool {
+        establishBaselines([accountID: messages], at: date)
+    }
+
+    /// Include accounts with empty inboxes so their first arrival can be delivered.
+    public func establishBaselines(_ batches: [String: [MailNotificationMessage]], at date: Date) -> Bool {
+        guard !batches.isEmpty else { return true }
+        lock.lock(); defer { lock.unlock() }
+        let original = state
+        for (accountID, messages) in batches {
+            establishBaselineLocked(accountID: accountID, messages: messages, at: date)
+        }
+        guard persistLocked() else { state = original; return false }
+        return true
     }
 
     public func reset(accountID: String? = nil) {
@@ -184,7 +212,7 @@ public final class MailNotificationLedger: @unchecked Sendable {
             state.baselines[accountID] = nil
             state.seen[accountID] = nil
         } else { state = State() }
-        persistLocked()
+        _ = persistLocked()
     }
 
     private func establishBaselineLocked(accountID: String, messages: [MailNotificationMessage], at date: Date) {
@@ -202,13 +230,13 @@ public final class MailNotificationLedger: @unchecked Sendable {
                 }
             }
             try SecureFile.ensureParents(of: url)
-            try SecureFile.write(try encoder.encode(state), to: url)
-            persistenceError = nil
+            try write(try encoder.encode(state), url)
+            lastError = nil
             return true
         } catch {
             // A notice failure must not make mail sync fail. Crucially, callers do not emit a
             // notch alert until this write succeeds.
-            persistenceError = error.localizedDescription
+            lastError = error.localizedDescription
             return false
         }
     }

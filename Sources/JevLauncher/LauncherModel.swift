@@ -99,7 +99,7 @@ final class LauncherModel: ObservableObject {
     @Published var aiError: String?
     /// Set when the user starts voice by hand and it cannot start.
     @Published private(set) var voiceError: String?
-    @Published private(set) var localSearchMS: Double = 0
+    private(set) var localSearchMS: Double = 0
     @Published private(set) var targetName = "Active Window"
     @Published private(set) var fileStatus = ""
     private var parsedFileQuery = FileSearchQuery(text: "")
@@ -188,6 +188,7 @@ final class LauncherModel: ObservableObject {
     let catalogue: AppCatalogue
     let speech = SpeechService()
     let windows = WindowManager()
+    var windowCapture: WindowManager.Capture?
     var clipboardPasteTarget: (() -> pid_t?)?
     var onClose: ((Bool) -> Void)?
     var onFailure: ((String) -> Void)?
@@ -308,11 +309,11 @@ final class LauncherModel: ObservableObject {
             guard let self, self.visible else { return }
             if self.fileStatus != status { self.fileStatus = status }
         }
-        catalogue.$entries.sink { [weak self] entries in
+        catalogue.$entries.removeDuplicates().dropFirst().sink { [weak self] entries in
             Task { @MainActor in
                 guard let self else { return }
                 self.appSearchIndex.retain(Set(entries.map(\.id)))
-                guard self.visible else { return }
+                guard self.visible, self.usesMixedResults() else { return }
                 self.rebuild()
             }
         }.store(in: &subscriptions)
@@ -325,7 +326,7 @@ final class LauncherModel: ObservableObject {
         let isolated = UISnapshots.directory != nil || NSClassFromString("XCTestCase") != nil
         let targetApp = isolated ? nil : NSWorkspace.shared.frontmostApplication
         targetName = targetApp?.localizedName ?? "Active Window"
-        windows.clearTarget()
+        windowCapture = targetApp.map { WindowManager.captureTarget(appPID: $0.processIdentifier) }
         windows.gap = preferences.gap
         visible = true; acceptsSpeech = true; manualSelection = false; isComposingSearch = false; query = ""; message = nil; voiceError = nil
         parsedFileQuery = FileSearchQuery(text: ""); fileStatus = ""
@@ -345,10 +346,7 @@ final class LauncherModel: ObservableObject {
         startWork = Task { [weak self] in
             await Task.yield()
             guard !Task.isCancelled, let self, self.visible else { return }
-            if let targetApp {
-                self.windows.captureTarget(appPID: targetApp.processIdentifier)
-                self.loadMenuCommands(for: targetApp)
-            }
+            if let targetApp { self.loadMenuCommands(for: targetApp) }
             if self.preferences.voiceEnabled && self.acceptsSpeech && self.speech.permissionsGranted { self.speech.start() }
         }
     }
@@ -366,6 +364,7 @@ final class LauncherModel: ObservableObject {
     }
     func end() {
         applicationLaunchToken = nil; launchingAppID = nil
+        windowCapture = nil
         visible = false; isComposingSearch = false; revision = UUID(); sourceTask?.cancel(); dismissAIWriting()
         startWork?.cancel(); portTask?.cancel(); portTask = nil; menuTask?.cancel(); menuTask = nil
         speech.stop(); work?.cancel(); aiWork?.cancel(); files.stop()
@@ -406,12 +405,13 @@ final class LauncherModel: ObservableObject {
         guard !trimmed.isEmpty, !isClipboardSearch, Self.prefix(for: trimmed) == nil, Quicklink.match(trimmed, in: preferences.quicklinks)?.query.isEmpty ?? true else { return }
         if let portQuery { loadPorts(portQuery, revision: current, promoteFirst: false) }
         if sourceQuery != nil { loadSource(revision: current, delay: 120_000_000) }
-        if portQuery == nil && (isFileSearch || (trimmed.count >= 3 && sourceQuery == nil && !hasClearLocalAnswer)) {
+        if portQuery == nil && (isFileSearch || (sourceQuery == nil && !hasClearLocalAnswer && usesMixedResults(minimumLength: 3))) {
             work = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 120_000_000)
                 guard !Task.isCancelled, let self, self.revision == current else { return }
                 self.files.search(trimmed, folders: self.preferences.fileFolders) { [weak self] found in
                     guard let self, self.visible, self.revision == current else { return }
+                    guard !self.previousFileResults.isEmpty || self.fileResults != found else { return }
                     self.previousFileResults = []; self.fileResults = found; self.rebuild()
                 }
             }
@@ -445,12 +445,12 @@ final class LauncherModel: ObservableObject {
             publish(rows, start: start)
             return
         }
-        let running = Set(catalogue.runningApplications.compactMap(\.bundleURL).map(\.path))
         // An empty query is the search bar alone: no favourites or recent items.
         if q.isEmpty && !isFileSearch {
             publish([], start: start)
             return
         }
+        let running = isFileSearch ? [] : catalogue.runningPaths
         let aliasesByApp = self.aliasesByApp
         let rankingQuery = SearchRanking.Query(q), settingsQuery = SettingsQuery(q)
         var rows: [LauncherResult] = []
@@ -460,8 +460,8 @@ final class LauncherModel: ObservableObject {
             guard let score = appSearchIndex.score(app, query: rankingQuery, settings: settingsQuery, aliases: aliases) else { continue }
             rows.append(Self.appRow(app, running: running.contains(app.path), score: score * 100))
         }
-        let namedTarget = isFileSearch ? nil : namedTarget(in: q, aliasesByApp: aliasesByApp)
         if !isFileSearch {
+            lazy var namedTarget = self.namedTarget(in: q, aliasesByApp: aliasesByApp)
             for (action, candidate) in AppSearchIndex.windowCandidates {
                 guard let score = SearchRanking.score(query: rankingQuery, candidate: candidate) else { continue }
                 rows.append(windowRow(action, target: namedTarget, score: score * 100))
@@ -704,6 +704,25 @@ final class LauncherModel: ObservableObject {
         // Freeze the visible action before stopping speech or accepting an async response.
         revision = UUID(); work?.cancel(); aiWork?.cancel(); speech.stop(); files.stop()
         if let viewID = viewID(result), let openView { openView(viewID); return }
+        if case .window(_, nil) = result.action {
+            withCapturedWindow { [weak self] target in self?.perform(result, paste: paste, captured: target) }
+        } else {
+            perform(result, paste: paste, captured: nil)
+        }
+    }
+
+    @discardableResult
+    func withCapturedWindow(_ action: @escaping (WindowManager.CapturedTarget?) -> Void) -> Task<Void, Never> {
+        let current = revision, selected = selectedID, capture = windowCapture
+        return Task { [weak self] in
+            let target = await capture?.value
+            guard let self, self.visible, self.page == nil, self.revision == current,
+                  self.selectedID == selected, !Task.isCancelled else { return }
+            action(target)
+        }
+    }
+
+    private func perform(_ result: LauncherResult, paste: Bool, captured: WindowManager.CapturedTarget?) {
         do {
             switch result.action {
             case .app(let app) where app.launchURL != nil:
@@ -714,7 +733,7 @@ final class LauncherModel: ObservableObject {
                 return
             case .file(let file):
                 guard Frontmost.open(URL(fileURLWithPath: file.path)) else { throw LauncherError("The file could not be opened.") }
-            case .window(let action, let pid): try windows.execute(action, appPID: pid)
+            case .window(let action, let pid): try windows.execute(action, appPID: pid, captured: captured)
             case .url(let url):
                 guard Frontmost.open(url) else { throw LauncherError("The URL could not be opened.") }
             case .copy(let text): copy(text)

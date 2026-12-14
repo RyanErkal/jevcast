@@ -80,9 +80,9 @@ extension LauncherModel {
     }
 
     /// "Keyboard Shortcuts" in a normal search, for words such as "keys" or "shortcuts".
-    func keyboardShortcutsRow(_ q: String) -> LauncherResult? {
+    func keyboardShortcutsRow(_ query: SearchRanking.Query) -> LauncherResult? {
         guard let entry = FunctionCatalog.settings.first(where: { $0.id == "settings:keys" }),
-              let score = SearchRanking.score(query: q, title: entry.title, aliases: entry.keywords),
+              let score = appSearchIndex.scoreAction(id: entry.id, title: entry.title, aliases: entry.keywords, query: query),
               var row = functionRow(entry) else { return nil }
         row.detail = entry.summary
         row.score = score * 100

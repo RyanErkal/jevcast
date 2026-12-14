@@ -248,7 +248,7 @@ extension LauncherModel {
         pool += preferences.snippets.map { ("snippet:" + $0.id, $0.name, "Copy the user's saved text snippet") }
         pool += ShortcutsCatalogue.shared.names.map { ("shortcut:" + $0, $0, "Run an Apple Shortcut") }
         pool += menuCommands.prefix(150).map { ($0.id, $0.title, "Menu item in the front app: " + $0.path.replacingOccurrences(of: " › ", with: " > ")) }
-        let running = Set(catalogue.runningApplications.compactMap(\.bundleURL).map(\.path))
+        let running = catalogue.runningPaths
         let likely = Set(preferences.favourites + preferences.recentIDs)
         let hidden = Set(preferences.hiddenApps)
         let apps = catalogue.entries.filter { !hidden.contains($0.id) && isEligibleCandidate($0.id) }.sorted { lhs, rhs in
@@ -325,7 +325,7 @@ extension LauncherModel {
     /// A row for an ID that is not on screen.
     private func semanticRow(for id: String) -> LauncherResult? {
         if let app = catalogue.entries.first(where: { $0.id == id }) {
-            let running = catalogue.runningApplications.contains { $0.bundleURL?.path == app.path }
+            let running = catalogue.runningPaths.contains(app.path)
             return Self.appRow(app, running: running, score: 0)
         }
         if let action = WindowAction.allCases.first(where: { "window:" + $0.rawValue == id }) {

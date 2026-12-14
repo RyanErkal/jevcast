@@ -53,6 +53,7 @@ public struct FileSearchQuery: Equatable, Sendable {
     }
 
     public let nameQuery: String
+    public let foldedWords: [String]
     public let kind: Kind?
     public let modified: Modified?
     public let scope: Scope?
@@ -68,6 +69,7 @@ public struct FileSearchQuery: Equatable, Sendable {
     public init(text: String) {
         let parsed = Self.parseParts(text)
         nameQuery = parsed.nameWords.joined(separator: " ")
+        foldedWords = nameQuery.split(separator: " ").map { Self.fold(String($0)) }
         kind = parsed.kind
         modified = parsed.modified
         scope = parsed.scope
@@ -130,8 +132,7 @@ public struct FileSearchQuery: Equatable, Sendable {
     ) -> Bool {
         if !nameQuery.isEmpty {
             let foldedName = Self.fold(name)
-            let allWordsMatch = nameQuery.split(separator: " ").allSatisfy { word in
-                let folded = Self.fold(String(word))
+            let allWordsMatch = foldedWords.allSatisfy { folded in
                 // "screenshots" still finds "Screenshot 2026-09-23.png".
                 let singular = folded.count > 3 && folded.hasSuffix("s") ? String(folded.dropLast()) : folded
                 return foldedName.contains(folded) || foldedName.contains(singular)

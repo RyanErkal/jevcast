@@ -106,7 +106,7 @@ final class AIWritingTests: XCTestCase {
         let (model, preferences, cleanup) = makeModel(aiWriting: aiWriting)
         defer { cleanup() }
         model.begin(); defer { model.end() }
-        model.frontContext = .text("teh cat", app: "Notes")
+        model.frontContext = .text(.init("teh cat"), app: "Notes")
         XCTAssertEqual(model.aiWritingRows(model.frontContext!).map(\.id), [AIWritingStorageKeys.selectionRowPrefix + "off"], "Off: one row explains the switch.")
         do {
             _ = try await model.sendAIWriting(.transform("fix", text: "teh cat"))

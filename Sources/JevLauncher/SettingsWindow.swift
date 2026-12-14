@@ -4,6 +4,7 @@ import SwiftUI
 /// Keep the window still when changing sections. Each grouped form manages its own scrolling.
 @MainActor
 final class SettingsWindow: NSWindowController {
+    private let permissions = PermissionRefresh()
     static let minimumContentSize = NSSize(width: 790, height: 480)
 
     enum Tab: String, CaseIterable {
@@ -50,10 +51,11 @@ final class SettingsWindow: NSWindowController {
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         super.init(window: window)
+        window.delegate = permissions
         let hosting = NSHostingView(rootView: SettingsLayout(navigation: navigation) { [weak self] tab, parts in
             guard let self else { return AnyView(EmptyView()) }
             return AnyView(self.pane(for: tab, parts: parts))
-        })
+        }.environment(\.permissionRefresh, permissions.updates))
         hosting.sizingOptions = []
         window.contentView = hosting
         // Installing a hosting view resets the previous content size limits.

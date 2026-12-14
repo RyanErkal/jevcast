@@ -147,7 +147,7 @@ struct WelcomeFinishPage: View {
             WelcomeHeading(title: "You are ready", text: "\(AppIdentity.name) lives in the menu bar. If the menu bar is full, the icon can hide behind the notch; your shortcut still works.")
             Form {
                 Section("Startup and updates") {
-                    LoginItemRows(preferences: preferences)
+                    LoginItemRows(item: preferences.loginItem)
                     Toggle("Check for updates automatically", isOn: $preferences.checksForUpdates)
                 }
             }

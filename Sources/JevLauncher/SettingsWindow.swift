@@ -70,7 +70,7 @@ final class SettingsWindow: NSWindowController {
         case .general: GeneralSettings(preferences: preferences, status: status, updates: updates, speech: model.speech, windows: model.windows, keys: model.keys, history: model.clipboard, changed: changed, part: parts.general)
         case .search: SearchSettings(preferences: preferences, catalogue: catalogue)
         case .keys: Form { KeysSettings(preferences: preferences, controller: hyper, dictation: dictation, resized: resized) }.formStyle(.grouped)
-        case .windows: WindowSettings(preferences: preferences, model: model, changed: changed, resized: resized)
+        case .windows: WindowSettings(preferences: preferences, windows: model.windows, changed: changed, resized: resized)
         case .library: CommandSettings(preferences: preferences, catalogue: catalogue, part: parts.library)
         case .voice: VoicePane(preferences: preferences, speech: model.speech, dictation: dictation,
                                openAIWritingSettings: { [weak self] in

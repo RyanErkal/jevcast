@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import XCTest
 import LauncherCore
 @testable import JevLauncher
@@ -223,6 +224,20 @@ final class LauncherFlowTests: XCTestCase {
             let selected = model.selectedID
             model.speech.onTranscript?("half")
             XCTAssertEqual(model.selectedID, selected)
+        }
+    }
+    @MainActor func testTypingDoesNotPublishIdleSpeechChanges() {
+        withModel { model in
+            var changes = 0
+            let observation = model.speech.objectWillChange.sink { changes += 1 }
+            defer { observation.cancel() }
+            model.updateSearchField("s", composing: true)
+            XCTAssertFalse(model.acceptsSpeech)
+            for text in ["s", "sa", "saf", "sa", ""] {
+                model.updateSearchField(text, composing: false)
+                XCTAssertEqual(model.query, text)
+            }
+            XCTAssertEqual(changes, 0)
         }
     }
     @MainActor func testTypingWinsOverLateSpeech() {

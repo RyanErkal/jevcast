@@ -97,14 +97,9 @@ final class SpeechService: ObservableObject {
 
     /// Stops recognition and invalidates callbacks from the previous session.
     func stop() {
-        sessionToken &+= 1
-        isStarting = false
-        isListening = false
-        startRequestedAt = nil
-        status = "Speech input stopped."
-        errorMessage = nil
-        captureWorker.stop()
-        speakers.release()
+        // Typing calls this for every edit. Leave an idle session and its observers alone.
+        guard isStarting || isListening || errorMessage != nil else { return }
+        finish(status: "Speech input stopped.")
     }
 
     private func receive(_ event: CaptureWorker.Event, token: UInt64) {

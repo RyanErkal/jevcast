@@ -17,7 +17,7 @@ final class WelcomeWindow: NSWindowController, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.title = "Welcome to \(AppIdentity.name)"
         super.init(window: window)
-        let view = WelcomeView(preferences: preferences, model: model, speech: model.speech, status: status, page: page,
+        let view = WelcomeView(preferences: preferences, windows: model.windows, speech: model.speech, status: status, page: page,
                                changed: changed,
                                openSettings: { [weak self] tab in self?.close(); openSettings(tab) },
                                tryQuery: tryQuery,
@@ -39,8 +39,8 @@ enum WelcomePage: String, CaseIterable {
 
 struct WelcomeView: View {
     @ObservedObject var preferences: Preferences
-    @ObservedObject var model: LauncherModel
-    @ObservedObject var speech: SpeechService
+    let windows: WindowManager
+    let speech: SpeechService
     @ObservedObject var status: LauncherStatus
     @State var page: WelcomePage
     let changed: () -> Void
@@ -55,7 +55,7 @@ struct WelcomeView: View {
                 case .welcome: WelcomeIntroPage()
                 case .shortcut: WelcomeShortcutPage(preferences: preferences, status: status, changed: changed)
                 case .tour: WelcomeTourPage(tryQuery: tryQuery)
-                case .permissions: WelcomePermissionsPage(preferences: preferences, model: model, speech: speech)
+                case .permissions: WelcomePermissionsPage(preferences: preferences, windows: windows, speech: speech)
                 case .ai: WelcomeAIPage(preferences: preferences, openSettings: openSettings)
                 case .finish: WelcomeFinishPage(preferences: preferences)
                 }

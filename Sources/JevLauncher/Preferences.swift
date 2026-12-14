@@ -1,10 +1,10 @@
 import AppKit
 import Combine
 import LauncherCore
-import ServiceManagement
 
 @MainActor
 final class Preferences: ObservableObject {
+    let loginItem = LoginItemSettings()
     @Published var hotkey: Hotkey { didSet { defaults.set(hotkey.rawValue, forKey: "hotkey") } }
     @Published var voiceEnabled: Bool { didSet { defaults.set(voiceEnabled, forKey: "voiceEnabled") } }
     @Published var jevEnabled: Bool { didSet { defaults.set(jevEnabled, forKey: "jevEnabled") } }
@@ -231,12 +231,4 @@ final class Preferences: ObservableObject {
     }
     /// The policy new automations start with.
     var defaultAutomationPolicy: Policy { Policy(timeout: automationTimeoutMinutes * 60, alertOnFailure: automationAlertFailures) }
-    var loginStatus: SMAppService.Status { SMAppService.mainApp.status }
-    /// Registers or unregisters the login item and returns the resulting status.
-    @discardableResult func setLogin(_ enabled: Bool) throws -> SMAppService.Status {
-        defer { objectWillChange.send() }
-        if enabled { try SMAppService.mainApp.register() }
-        else { try SMAppService.mainApp.unregister() }
-        return loginStatus
-    }
 }

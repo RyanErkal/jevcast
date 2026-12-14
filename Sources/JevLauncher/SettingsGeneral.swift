@@ -6,7 +6,7 @@ struct GeneralSettings: View {
     @ObservedObject var preferences: Preferences
     @ObservedObject var status: LauncherStatus
     @ObservedObject var updates: UpdateChecker
-    @ObservedObject var speech: SpeechService
+    let speech: SpeechService
     let windows: WindowManager
     @ObservedObject var keys: JevKeyCache
     let history: ClipboardHistory
@@ -53,7 +53,7 @@ struct GeneralSettings: View {
             }
         }
         Section("Startup and recovery") {
-            LoginItemRows(preferences: preferences)
+            LoginItemRows(item: preferences.loginItem)
             Toggle("Reopen after a crash", isOn: $restartAfterCrash)
             Button("Show Local Diagnostics…") { AppHealth.reveal() }
                 .help("Only exit codes, timing and memory use are recorded. Nothing is sent.")

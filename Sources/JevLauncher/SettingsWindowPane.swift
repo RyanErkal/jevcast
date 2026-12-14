@@ -3,7 +3,7 @@ import SwiftUI
 /// Settings › Windows: window moves, snapping, and layout.
 struct WindowSettings: View {
     @ObservedObject var preferences: Preferences
-    @ObservedObject var model: LauncherModel
+    let windows: WindowManager
     let changed: () -> Void
     let resized: () -> Void
     var body: some View {
@@ -15,7 +15,7 @@ private extension WindowSettings {
     private var captionStyle: HierarchicalShapeStyle { preferences.windowShortcuts ? .secondary : .tertiary }
     @ViewBuilder var windowSections: some View {
         Group {
-            MissingPermissions([.init(.accessibility) { model.windows.requestPermission() }], changed: resized)
+            MissingPermissions([.init(.accessibility) { windows.requestPermission() }], changed: resized)
             Section {
                 Toggle("Snap windows dragged to screen edges", isOn: $preferences.edgeSnapping)
                 Toggle("Use direct window shortcuts", isOn: $preferences.windowShortcuts)
@@ -40,6 +40,6 @@ private extension WindowSettings {
         .onChange(of: preferences.windowShortcuts) { _, _ in changed() }
         .onChange(of: preferences.edgeSnapping) { _, _ in changed() }
         // The gap applies on the next window action; no shortcut or snapping restart is needed.
-        .onChange(of: preferences.gap) { _, gap in model.windows.gap = gap }
+        .onChange(of: preferences.gap) { _, gap in windows.gap = gap }
     }
 }

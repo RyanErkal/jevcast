@@ -1,12 +1,13 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// Every permission in one list. Nothing is asked until the user clicks.
 /// Rows poll, because Accessibility is granted in System Settings with no callback.
 struct WelcomePermissionsPage: View {
     @ObservedObject var preferences: Preferences
-    @ObservedObject var model: LauncherModel
-    @ObservedObject var speech: SpeechService
+    let windows: WindowManager
+    let speech: SpeechService
     @State private var asking = false
     @State private var promptable = WelcomePermissions.promptable()
     private let refresh = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
@@ -25,7 +26,7 @@ struct WelcomePermissionsPage: View {
                     }
                 }
                 Section("Windows") {
-                    PermissionRow(permission: .accessibility) { model.windows.requestPermission() }
+                    PermissionRow(permission: .accessibility) { windows.requestPermission() }
                 }
                 Section("Your data") {
                     SourcePermissionRow(kind: .calendars)

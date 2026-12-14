@@ -207,18 +207,18 @@ final class DictationControllerTests: XCTestCase {
         let engine = FakeDictationEngine(result: .success("important note"), delay: 0.08)
         var pasted: [String] = []
         let (controller, preferences, _, overlay, cleanup) = makeHarness(
-            engine: engine, startDelay: 0.01,
+            engine: engine, startDelay: 0,
             frontApp: { activeApp },
             insertText: { pasted.append($0); return .pasted }
         )
         defer { cleanup() }
 
         controller.handle(.start)
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await waitForMicrophone(controller)
         controller.handle(.finish(duration: 1.5))
         // Switch app while transcribing.
         activeApp = .init(pid: 200, bundleID: "com.apple.Safari")
-        try await Task.sleep(nanoseconds: 200_000_000)
+        await controller.lastDelivery?.value
 
         XCTAssertTrue(pasted.isEmpty, "Must not paste into a different app.")
         XCTAssertEqual(controller.store.all().map(\.text), ["important note"], "Non-empty transcript is saved to history.")
@@ -229,11 +229,12 @@ final class DictationControllerTests: XCTestCase {
         controller.deleteHistory()
         activeApp = .init(pid: 100, bundleID: "com.apple.Notes")
         controller.handle(.start)
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await waitForMicrophone(controller)
         controller.handle(.finish(duration: 1.0))
         activeApp = .init(pid: 200, bundleID: "com.apple.Safari")
-        try await Task.sleep(nanoseconds: 200_000_000)
+        await controller.lastDelivery?.value
 
+        XCTAssertTrue(pasted.isEmpty, "Changing apps must also block pasting when history is off.")
         XCTAssertTrue(controller.store.all().isEmpty)
         XCTAssertEqual(overlay.shown.last, .message("Not pasted: the app in front changed."))
     }

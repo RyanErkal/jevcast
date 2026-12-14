@@ -18,7 +18,7 @@ struct VoiceSettings: View {
                 Text(speechStatus).font(.caption).foregroundStyle(speech.errorMessage == nil ? Color.secondary : Color.orange)
             }
         } header: { Text("Voice input") } footer: {
-            Text("Speech is changed to text on this Mac. Audio is not saved.").font(.caption).foregroundStyle(.secondary)
+            Text("Voice search and dictation use a wired microphone first, then the built-in mic, then Bluetooth. Speech stays on this Mac. Audio is not saved.").font(.caption).foregroundStyle(.secondary)
         }
     }
 }

@@ -1,13 +1,23 @@
 #import "AudioInput.h"
 #import <math.h>
 
+static BOOL matchesDevice(AudioUnit unit, AudioDeviceID device) {
+    AudioDeviceID current = kAudioObjectUnknown;
+    UInt32 size = sizeof(current);
+    return unit && AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
+                                       kAudioUnitScope_Global, 0, &current, &size) == noErr && current == device;
+}
+
 // AVFAudio can raise an Objective-C exception if a route disappears between a
 // format check and installing a tap. Swift's do/catch only handles NSError.
-// Keep the boundary around these native calls, never around Swift callbacks.
-AVAudioFormat *JevPrepareInput(AVAudioEngine *engine, AVAudioFrameCount frames, AVAudioNodeTapBlock tap) {
+AVAudioFormat *JevPrepareInput(AVAudioEngine *engine, AudioDeviceID device, AVAudioFrameCount frames, AVAudioNodeTapBlock tap) {
     BOOL installed = NO;
     @try {
         AVAudioInputNode *input = engine.inputNode;
+        AudioUnit unit = input.audioUnit;
+        if (!unit || (!matchesDevice(unit, device) &&
+            AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global,
+                                 0, &device, sizeof(device)) != noErr)) return nil;
         AVAudioFormat *format = [input outputFormatForBus:0];
         if (!format.channelCount || !isfinite(format.sampleRate) || format.sampleRate <= 0) return nil;
         [input installTapOnBus:0 bufferSize:frames format:format block:tap];
@@ -20,23 +30,26 @@ AVAudioFormat *JevPrepareInput(AVAudioEngine *engine, AVAudioFrameCount frames, 
     }
 }
 
-BOOL JevStartInput(AVAudioEngine *engine) {
+BOOL JevStartInput(AVAudioEngine *engine, AudioDeviceID device) {
     @try {
-        return [engine startAndReturnError:nil];
+        return matchesDevice(engine.inputNode.audioUnit, device) && [engine startAndReturnError:nil]
+            && matchesDevice(engine.inputNode.audioUnit, device);
     } @catch (NSException *exception) {
         return NO;
     }
 }
 
-void JevStopInput(AVAudioEngine *engine) {
+BOOL JevStopInput(AVAudioEngine *engine) {
+    BOOL reusable = YES;
     @try {
         [engine.inputNode removeTapOnBus:0];
     } @catch (NSException *exception) {
-        // A device change can already have removed the input.
+        reusable = NO;
     }
     @try {
-        if (engine.isRunning) [engine stop];
+        [engine stop];
+        return reusable && !engine.isRunning;
     } @catch (NSException *exception) {
-        // The entire engine is discarded on this queue.
+        return NO;
     }
 }

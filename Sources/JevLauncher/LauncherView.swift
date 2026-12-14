@@ -191,7 +191,7 @@ private struct MicButton: View {
     @State private var hovering = false
     var body: some View {
         Button(action: toggle) {
-            Image(systemName: speech.isListening ? "mic.fill" : "mic")
+            Image(systemName: speech.isStarting ? "hourglass" : (speech.isListening ? "mic.fill" : "mic"))
                 .font(.system(size: 14, weight: .regular))
                 .foregroundStyle(speech.isListening ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
                 .frame(width: 28, height: 28)
@@ -199,10 +199,13 @@ private struct MicButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(active ? "Stop Listening" : "Start Listening")
-        .accessibilityLabel(active ? "Stop listening" : "Start listening")
+        .help(label)
+        .accessibilityLabel(label)
     }
-    private var active: Bool { speech.isListening || speech.isStarting }
+    private var label: String {
+        if speech.isStarting { return "Starting microphone. Click to cancel." }
+        return speech.isListening ? "Stop listening" : "Start listening"
+    }
 }
 
 private struct StatusStrip: View {

@@ -1,14 +1,15 @@
 import AVFoundation
 
-/// Turns microphone audio into text on this Mac. Audio never leaves the device.
 protocol DictationEngine: AnyObject {
-    /// Stored with each transcript, such as "apple-speech".
     var name: String { get }
-    /// Downloads the language model if needed. `status` reports progress text for the overlay.
+    /// Downloads and warms the language model when dictation is enabled.
     func prepare(status: @escaping @MainActor (String) -> Void) async throws
-    /// Reads `audio` until the stream ends, then returns the whole transcript.
-    func transcribe(_ audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat,
-                    status: @escaping @MainActor (String) -> Void) async throws -> String
+    /// May run while the microphone is starting. Never receives shortcut audio.
+    func prepareSession(status: @escaping @MainActor (String) -> Void) async throws -> DictationTranscribing
+}
+
+protocol DictationTranscribing: AnyObject {
+    func transcribe(_ audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat) async throws -> String
 }
 
 enum DictationEngines {

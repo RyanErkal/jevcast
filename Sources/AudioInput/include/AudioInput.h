@@ -1,8 +1,8 @@
 #import <AVFoundation/AVFoundation.h>
 
 NS_ASSUME_NONNULL_BEGIN
-/// Reads the format, installs the tap and prepares the engine on the caller's capture queue.
-AVAudioFormat * _Nullable JevPrepareInput(AVAudioEngine *engine, AVAudioFrameCount frames, AVAudioNodeTapBlock tap);
-BOOL JevStartInput(AVAudioEngine *engine);
-void JevStopInput(AVAudioEngine *engine);
+/// Bind only this engine's input to the selected microphone before reading its format.
+AVAudioFormat * _Nullable JevPrepareInput(AVAudioEngine *engine, AudioDeviceID device, AVAudioFrameCount frames, AVAudioNodeTapBlock tap);
+BOOL JevStartInput(AVAudioEngine *engine, AudioDeviceID device);
+BOOL JevStopInput(AVAudioEngine *engine);
 NS_ASSUME_NONNULL_END

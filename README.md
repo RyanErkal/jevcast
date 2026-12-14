@@ -207,6 +207,8 @@ History is saved in `~/Library/Application Support/Jevcast/Clipboard`, readable 
 
 ### Dictation
 
+Voice search and dictation automatically prefer a plugged-in microphone, then the Mac’s built-in microphone, then Bluetooth. Jevcast leaves your system input and headphone playback settings unchanged. The listening indicator turns on when audio arrives.
+
 On macOS 26 or later, turn on **Dictation** in Settings › Voice. Choose a shortcut, hold or tap mode, language and a personal dictionary. By default, hold Right Command, speak, and let go. A small blue wave at the bottom of the screen follows your voice without showing your words. It folds into a star when you release the key and fades as Jevcast inserts the text. If insertion fails, look near the top of the screen for a message and a Copy button.
 
 To catch the first word when you speak straight away, turn on **Start listening on key down** in Settings › Voice. In hold mode, the microphone then starts on the first press, even if you use that key for a shortcut. Jevcast discards short taps and shortcuts without transcribing them.

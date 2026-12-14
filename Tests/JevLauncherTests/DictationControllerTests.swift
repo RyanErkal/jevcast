@@ -81,6 +81,31 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertEqual(overlay.shown, [.recording, .transcribing, .completed])
     }
 
+    @MainActor func testPreparationOverlapsInputStartupWithoutTranscribingUntilReady() async throws {
+        let engine = FakeDictationEngine(result: .success("ready"))
+        let (controller, _, capture, overlay, cleanup) = makeHarness(engine: engine, startDelay: 0)
+        defer { cleanup() }
+        let (gate, release) = AsyncStream.makeStream(of: Void.self)
+        defer { release.finish() }
+        let opening = expectation(description: "capture started")
+        let preparing = expectation(description: "recognizer preparing")
+        capture.onOpen = {
+            opening.fulfill()
+            for await _ in gate { break }
+        }
+        engine.onPrepare = { preparing.fulfill() }
+        controller.handle(.start)
+        await fulfillment(of: [opening, preparing], timeout: 2)
+        XCTAssertEqual(engine.transcribeCount, 0)
+        XCTAssertFalse(overlay.shown.contains(.recording))
+        release.yield(())
+        try await waitForMicrophone(controller)
+        XCTAssertEqual(overlay.shown.last, .recording)
+        controller.handle(.finish(duration: 1))
+        await controller.lastDelivery?.value
+        XCTAssertEqual(engine.transcribeCount, 1)
+    }
+
     @MainActor func testHoldPastDelayRecordsTranscribesPastesAndSaves() async throws {
         let engine = FakeDictationEngine(result: .success("hello world"))
         var pasted: [String] = []
@@ -382,6 +407,27 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertEqual(outputs, [.start, .finish(duration: 3), .start, .cancel])
     }
 
+    @MainActor func testRouteChangeWhilePreparingRestartsOnceAndIgnoresOldAttempt() async throws {
+        let engine = FakeDictationEngine()
+        engine.onPrepare = { try await Task.sleep(for: .seconds(30)) }
+        let (controller, _, capture, overlay, cleanup) = makeHarness(engine: engine, startDelay: 0)
+        defer { cleanup() }
+        controller.handle(.start)
+        try await waitForMicrophone(controller)
+        let previous = try XCTUnwrap(capture.onInterruption)
+        previous()
+        let limit = Date().addingTimeInterval(2)
+        while capture.startCount < 2, Date() < limit { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(capture.startCount, 2)
+        try await waitForMicrophone(controller)
+        previous()
+        await Task.yield()
+        XCTAssertEqual(controller.recording?.retries, 1)
+        XCTAssertEqual(overlay.shown.last, .recording)
+        XCTAssertEqual(engine.transcribeCount, 0)
+        controller.handle(.cancel)
+    }
+
     @MainActor func testRouteChangeRestartsOnlyTheActiveHold() async throws {
         let (controller, _, capture, _, cleanup) = makeHarness(engine: StreamReadingEngine(), startDelay: 0)
         defer { cleanup() }
@@ -429,14 +475,14 @@ final class DictationControllerTests: XCTestCase {
 }
 
 /// The first finalization ignores cancellation. Later calls complete immediately.
-private actor OutOfOrderEngine: DictationEngine {
+private actor OutOfOrderEngine: DictationEngine, DictationTranscribing {
     nonisolated let name = "slow"
     private let delay: TimeInterval
     private var calls = 0
     init(delay: TimeInterval = 0.1) { self.delay = delay }
     func prepare(status: @escaping @MainActor (String) -> Void) async throws {}
-    func transcribe(_ audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat,
-                    status: @escaping @MainActor (String) -> Void) async throws -> String {
+    func prepareSession(status: @escaping @MainActor (String) -> Void) async throws -> DictationTranscribing { self }
+    func transcribe(_ audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat) async throws -> String {
         calls += 1
         let first = calls == 1
         for try await _ in audio {}
@@ -448,14 +494,17 @@ private actor OutOfOrderEngine: DictationEngine {
 }
 
 private final class FakeAudioCapture: AudioCapturing {
+    var onInterruption: (() -> Void)?
+    var onOpen: (() async -> Void)?
     var startCount = 0
     var stopCount = 0
     private(set) var meter: DictationMeter?
     private var continuation: AsyncThrowingStream<AVAudioPCMBuffer, Error>.Continuation?
 
-    func start(meter: DictationMeter) async throws -> (audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat) {
+    func start(meter: DictationMeter?) async throws -> (audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat) {
         self.meter = meter
         startCount += 1
+        await onOpen?()
         let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
         let (stream, continuation) = AsyncThrowingStream.makeStream(of: AVAudioPCMBuffer.self)
         self.continuation = continuation
@@ -494,11 +543,12 @@ private final class FakeDictationOverlay: DictationOverlaying {
     func hide() { hideCount += 1 }
 }
 
-private final class FakeDictationEngine: DictationEngine, @unchecked Sendable {
+private final class FakeDictationEngine: DictationEngine, DictationTranscribing, @unchecked Sendable {
     let name = "fake-speech"
     var result: Result<String, Error>
     var hang: Bool
     var delay: TimeInterval
+    var onPrepare: (() async throws -> Void)?
     var transcribeCount = 0
     var samples = [Float]()
     var wasCancelled = false
@@ -509,8 +559,11 @@ private final class FakeDictationEngine: DictationEngine, @unchecked Sendable {
 
     func prepare(status: @escaping @MainActor (String) -> Void) async throws {}
 
-    func transcribe(_ audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat,
-                    status: @escaping @MainActor (String) -> Void) async throws -> String {
+    func prepareSession(status: @escaping @MainActor (String) -> Void) async throws -> DictationTranscribing {
+        try await onPrepare?()
+        return self
+    }
+    func transcribe(_ audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat) async throws -> String {
         transcribeCount += 1
         do {
             for try await buffer in audio { samples.append(buffer.floatChannelData![0][0]) }
@@ -527,11 +580,11 @@ private final class FakeDictationEngine: DictationEngine, @unchecked Sendable {
     }
 }
 
-private final class StreamReadingEngine: DictationEngine, @unchecked Sendable {
+private final class StreamReadingEngine: DictationEngine, DictationTranscribing, @unchecked Sendable {
     let name = "stream-reader"
     func prepare(status: @escaping @MainActor (String) -> Void) async throws {}
-    func transcribe(_ audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat,
-                    status: @escaping @MainActor (String) -> Void) async throws -> String {
+    func prepareSession(status: @escaping @MainActor (String) -> Void) async throws -> DictationTranscribing { self }
+    func transcribe(_ audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat) async throws -> String {
         for try await _ in audio {}
         return ""
     }

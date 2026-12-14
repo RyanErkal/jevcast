@@ -342,12 +342,13 @@ final class LauncherModel: ObservableObject {
         rebuild()
         startWork?.cancel()
         guard !isolated else { return }
+        if preferences.voiceEnabled && acceptsSpeech { speech.start() }
+        else { speech.refreshPermissions() }
         ShortcutsCatalogue.shared.refreshIfStale()
         startWork = Task { [weak self] in
             await Task.yield()
             guard !Task.isCancelled, let self, self.visible else { return }
             if let targetApp { self.loadMenuCommands(for: targetApp) }
-            if self.preferences.voiceEnabled && self.acceptsSpeech && self.speech.permissionsGranted { self.speech.start() }
         }
     }
     func pauseListening() {

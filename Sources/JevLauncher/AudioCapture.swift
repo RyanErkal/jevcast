@@ -1,67 +1,79 @@
-import AudioInput
 import AVFoundation
 import Foundation
 
-/// Microphone capture surface used by `DictationController`, so tests can inject a fake.
+typealias CapturedAudio = (audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat)
+
 protocol AudioCapturing: AnyObject {
-    @MainActor func start(meter: DictationMeter) async throws -> (audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat)
+    /// A route can disappear while a recognizer is still preparing to read its stream.
+    @MainActor var onInterruption: (() -> Void)? { get set }
+    /// Returns once input arrives. The first buffer stays in the stream.
+    @MainActor func start(meter: DictationMeter?) async throws -> CapturedAudio
     func stop()
 }
 
-/// Microphone audio for one dictation. Buffers stay in memory and are never written to disk.
-/// Engine setup and teardown run on a dedicated serial queue so `@MainActor` never stalls.
 final class AudioCapture: AudioCapturing, @unchecked Sendable {
     enum Failure: LocalizedError {
         case routeChanged
         var errorDescription: String? { "The microphone changed. Try again." }
     }
-    /// Bound memory if recognition stalls. The device may deliver larger buffers than requested.
-    static let maxBufferedBuffers = 1024
 
-    private let queue = DispatchQueue(label: AppIdentity.bundleID + ".dictation.capture", qos: .userInitiated)
+    // Serialize device work, including the handoff from launcher speech to dictation.
+    private static let queue = DispatchQueue(label: AppIdentity.bundleID + ".audio.capture", qos: .userInitiated)
+    private let devices: () -> [Microphone]
+    private let makeEngine: () -> MicrophoneEngine
     private let lock = NSLock()
     private var requestedToken: UInt64 = 0
+    @MainActor var onInterruption: (() -> Void)?
 
-    // Accessed only on `queue`.
-    private var engine: AVAudioEngine?
-    private var continuation: AsyncThrowingStream<AVAudioPCMBuffer, Error>.Continuation?
-    private var configurationObserver: NSObjectProtocol?
-    private var activeToken: UInt64?
+    // Confined to queue. Only a cleanly stopped engine can be reused.
+    private var idle: (Microphone, MicrophoneEngine)?
+    private var active: Session?
 
-    /// Starts the microphone on the capture queue. The stream ends when `stop()` runs,
-    /// or throws if the audio input configuration changes mid-recording.
-    @MainActor func start(meter: DictationMeter) async throws -> (audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat) {
+    private final class Session {
+        let token: UInt64
+        let device: Microphone
+        let engine: MicrophoneEngine
+        let format: AVAudioFormat
+        let stream: MicrophoneStream
+        var waiting: CheckedContinuation<CapturedAudio, Error>?
+
+        init(_ token: UInt64, _ device: Microphone, _ engine: MicrophoneEngine, _ format: AVAudioFormat,
+             _ stream: MicrophoneStream, _ waiting: CheckedContinuation<CapturedAudio, Error>) {
+            self.token = token
+            self.device = device
+            self.engine = engine
+            self.format = format
+            self.stream = stream
+            self.waiting = waiting
+        }
+    }
+
+    init(devices: @escaping () -> [Microphone] = Microphone.available,
+         makeEngine: @escaping () -> MicrophoneEngine = { SystemMicrophoneEngine() }) {
+        self.devices = devices
+        self.makeEngine = makeEngine
+    }
+
+    @MainActor func start(meter: DictationMeter?) async throws -> CapturedAudio {
         let token = nextToken()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { result in
-                queue.async { [weak self] in
-                    guard let self else { result.resume(throwing: CancellationError()); return }
-                    self.startOnQueue(token: token, meter: meter, result: result)
-                }
+                Self.queue.async { self.open(token, meter, result) }
             }
-        } onCancel: { [weak self] in
-            self?.stopIfMatching(token)
+        } onCancel: {
+            let cancelled = self.lock.withLock {
+                guard self.requestedToken == token else { return false }
+                self.requestedToken &+= 1
+                return true
+            }
+            if cancelled { Self.queue.async { if self.active?.token == token { self.close() } } }
         }
     }
 
     func stop() {
         let stop = nextToken()
-        queue.async { [weak self] in
-            guard let self, let active = self.activeToken, active < stop else { return }
-            self.stopOnQueue(error: nil)
-        }
-    }
-
-    private func stopIfMatching(_ token: UInt64) {
-        let shouldStop = lock.withLock { () -> Bool in
-            guard requestedToken == token else { return false }
-            requestedToken &+= 1
-            return true
-        }
-        guard shouldStop else { return }
-        queue.async { [weak self] in
-            guard let self, self.activeToken == token else { return }
-            self.stopOnQueue(error: nil)
+        Self.queue.async {
+            if let session = self.active, session.token < stop { self.close() }
         }
     }
 
@@ -72,79 +84,110 @@ final class AudioCapture: AudioCapturing, @unchecked Sendable {
         }
     }
 
-    private func isRequested(_ token: UInt64) -> Bool {
-        lock.withLock { requestedToken == token }
+    private func requested(_ token: UInt64) -> Bool { lock.withLock { requestedToken == token } }
+
+    private func open(_ token: UInt64, _ meter: DictationMeter?, _ result: CheckedContinuation<CapturedAudio, Error>,
+                      remaining: ArraySlice<Microphone>? = nil) {
+        guard requested(token) else { result.resume(throwing: CancellationError()); return }
+        close()
+        var candidates = remaining ?? devices()[...]
+        while let device = candidates.popFirst() {
+            // Retry a stale graph once with a fresh one before moving to the next input.
+            let cached = idle?.0 == device ? idle?.1 : nil
+            idle = nil
+            if let cached, tryStart(cached, device, token, meter, result, candidates) { return }
+            guard requested(token) else { break }
+            if tryStart(makeEngine(), device, token, meter, result, candidates) { return }
+        }
+        if !requested(token) { result.resume(throwing: CancellationError()) }
+        else { result.resume(throwing: LauncherError("Could not start the microphone. Check the audio input.")) }
     }
 
-    private func startOnQueue(token: UInt64, meter: DictationMeter,
-                              result: CheckedContinuation<(audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat), Error>) {
-        guard isRequested(token) else { result.resume(throwing: CancellationError()); return }
-        stopOnQueue(error: nil)
-        let engine = AVAudioEngine()
-        let (stream, continuation) = AsyncThrowingStream.makeStream(
-            of: AVAudioPCMBuffer.self,
-            bufferingPolicy: .bufferingNewest(Self.maxBufferedBuffers)
-        )
-        guard let format = JevPrepareInput(engine, 1024, { [weak self] buffer, _ in
-            guard let self, self.isRequested(token) else { return }
-            meter.record(buffer)
-            if case .dropped = continuation.yield(buffer) {
-                continuation.finish(throwing: LauncherError("The microphone buffer filled. Try a shorter recording."))
+    private func tryStart(_ engine: MicrophoneEngine, _ device: Microphone, _ token: UInt64,
+                          _ meter: DictationMeter?, _ result: CheckedContinuation<CapturedAudio, Error>,
+                          _ remaining: ArraySlice<Microphone>) -> Bool {
+        guard requested(token) else { return false }
+        let stream = MicrophoneStream()
+        let format = engine.prepare(device, receive: { [weak self] buffer in
+            guard let self, self.requested(token) else { return }
+            if stream.receive(buffer, bluetooth: device.kind == .bluetooth, meter: meter) {
+                Self.queue.async { self.ready(stream) }
             }
-        }) else {
-            continuation.finish()
-            result.resume(throwing: LauncherError("Could not prepare the microphone. Check the audio input."))
-            return
-        }
-        let observer = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
-        ) { [weak self] _ in
-            self?.queue.async { [weak self] in
-                guard let self, self.activeToken == token else { return }
-                self.stopOnQueue(error: Failure.routeChanged)
+        }, changed: { [weak self] in
+            Self.queue.async { [weak self] in
+                guard let self, self.active?.stream === stream else { return }
+                if self.active?.waiting == nil {
+                    Task { @MainActor [weak self] in
+                        guard let self, self.requested(token) else { return }
+                        self.onInterruption?()
+                    }
+                }
+                self.close(error: Failure.routeChanged)
             }
+        })
+        guard let format else { return false }
+        guard requested(token), engine.start(device), requested(token) else {
+            _ = engine.stop()
+            stream.end.finish()
+            return false
         }
-        guard isRequested(token) else {
-            NotificationCenter.default.removeObserver(observer)
-            JevStopInput(engine)
-            continuation.finish()
-            result.resume(throwing: CancellationError())
-            return
+        active = Session(token, device, engine, format, stream, result)
+        // A disconnected interface can accept start() but deliver no callbacks. Give
+        // the next microphone a chance within the hold's existing five-second deadline.
+        let timeout = device.kind != .bluetooth && !remaining.isEmpty ? 0.45 : 5.0
+        Self.queue.asyncAfter(deadline: .now() + timeout) { [weak self, weak stream, weak meter] in
+            guard let self, let stream, let session = self.active, session.stream === stream,
+                  let waiting = session.waiting else { return }
+            let error = LauncherError("No audio received. Check the microphone.")
+            guard !remaining.isEmpty, self.requested(token) else { self.close(error: error); return }
+            session.waiting = nil
+            self.close(error: error)
+            self.open(token, meter, waiting, remaining: remaining)
         }
-        guard JevStartInput(engine) else {
-            NotificationCenter.default.removeObserver(observer)
-            JevStopInput(engine)
-            continuation.finish()
-            result.resume(throwing: LauncherError("The microphone could not start."))
-            return
-        }
-        guard isRequested(token) else {
-            NotificationCenter.default.removeObserver(observer)
-            JevStopInput(engine)
-            continuation.finish()
-            result.resume(throwing: CancellationError())
-            return
-        }
-        self.engine = engine
-        self.continuation = continuation
-        self.configurationObserver = observer
-        self.activeToken = token
-        result.resume(returning: (stream, format))
+        return true
     }
 
-    private func stopOnQueue(error: Error?) {
-        if let observer = configurationObserver {
-            NotificationCenter.default.removeObserver(observer)
-            configurationObserver = nil
+    private func ready(_ stream: MicrophoneStream) {
+        guard let session = active, session.stream === stream, requested(session.token) else { return }
+        session.waiting?.resume(returning: (stream.audio, session.format))
+        session.waiting = nil
+    }
+
+    private func close(error: Error? = nil) {
+        guard let session = active else { return }
+        active = nil
+        if session.engine.stop(), error == nil { idle = (session.device, session.engine) }
+        session.waiting?.resume(throwing: error ?? CancellationError())
+        session.stream.end.finish(throwing: error)
+    }
+}
+
+/// The tap can run before engine.start() returns. Keep the first sample in the same bounded
+/// stream as subsequent audio, and only signal readiness once per attempt.
+private final class MicrophoneStream {
+    let (audio, end) = AsyncThrowingStream.makeStream(of: AVAudioPCMBuffer.self, bufferingPolicy: .bufferingNewest(1024))
+    private var started = false
+
+    func receive(_ buffer: AVAudioPCMBuffer, bluetooth: Bool, meter: DictationMeter?) -> Bool {
+        guard buffer.frameLength > 0 else { return false }
+        // Bluetooth can deliver zero-filled buffers while the hands-free link connects.
+        if !started && bluetooth && !buffer.hasInputSignal { return false }
+        meter?.record(buffer)
+        if case .dropped = end.yield(buffer) {
+            end.finish(throwing: LauncherError("The microphone buffer filled. Try a shorter recording."))
         }
-        if let engine { JevStopInput(engine) }
-        engine = nil
-        activeToken = nil
-        if let error {
-            continuation?.finish(throwing: error)
-        } else {
-            continuation?.finish()
+        guard !started else { return false }
+        started = true
+        return true
+    }
+}
+
+private extension AVAudioPCMBuffer {
+    var hasInputSignal: Bool {
+        guard let channels = floatChannelData else { return false }
+        for channel in 0..<Int(format.channelCount) {
+            for frame in 0..<Int(frameLength) where channels[channel][frame * stride] != 0 { return true }
         }
-        continuation = nil
+        return false
     }
 }

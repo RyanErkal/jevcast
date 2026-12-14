@@ -858,7 +858,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
     func applicationWillTerminate(_ notification: Notification) {
         backdrop.close(); resultActions.dismiss(); preview.close()
         model.end(); model.windows.stopEdgeSnapping(); hotkeys.clear()
-        if UISnapshots.directory == nil { hyper.shutdown() }
+        if UISnapshots.directory == nil {
+            dictation.setActive(false)
+            SpeakerGuard.shutdown()
+            hyper.shutdown()
+        }
         terminal?.close()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
     }

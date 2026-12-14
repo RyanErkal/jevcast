@@ -7,27 +7,41 @@ import Speech
 final class AppleSpeechEngine: DictationEngine {
     let name = "apple-speech"
     let settings: DictationOptions
+    let cache: SpeechModelCache
     private let partial: @MainActor (String) -> Void
 
-    init(settings: DictationOptions = .init(), partial: @escaping @MainActor (String) -> Void = { _ in }) {
+    init(settings: DictationOptions = .init(), cache: SpeechModelCache = SpeechModelCache(),
+         partial: @escaping @MainActor (String) -> Void = { _ in }) {
         self.settings = settings
+        self.cache = cache
         self.partial = partial
     }
 
-    private func transcriber() async throws -> SpeechTranscriber {
-        guard SpeechTranscriber.isAvailable else { throw LauncherError("On-device transcription is not available on this Mac.") }
-        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: settings.locale) else {
-            throw LauncherError("Choose a supported language in Settings › Voice.")
+    private func transcriber(status: @escaping @MainActor (String) -> Void) async throws -> SpeechTranscriber {
+        let requested = settings.locale
+        let locale = try await cache.installed(for: requested) {
+            guard SpeechTranscriber.isAvailable else { throw LauncherError("On-device transcription is not available on this Mac.") }
+            guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: requested) else {
+                throw LauncherError("Choose a supported language in Settings › Voice.")
+            }
+            let module = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+            try await self.ensureAssets(for: module, status: status)
+            return locale
         }
         return SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
     }
 
     func prepare(status: @escaping @MainActor (String) -> Void) async throws {
-        let module = try await transcriber()
-        try await ensureAssets(for: module, status: status)
+        await cache.invalidate()
+        let module = try await transcriber(status: status)
         try Task.checkCancellation()
         let analyzer = SpeechAnalyzer(modules: [module], options: .init(priority: .utility, modelRetention: .lingering))
-        try await analyzer.prepareToAnalyze(in: nil)
+        do {
+            try await analyzer.prepareToAnalyze(in: nil)
+        } catch {
+            await cache.invalidate()
+            throw error
+        }
         await analyzer.cancelAndFinishNow()
     }
 
@@ -44,25 +58,57 @@ final class AppleSpeechEngine: DictationEngine {
         }
     }
 
-    func transcribe(_ audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat,
-                    status: @escaping @MainActor (String) -> Void) async throws -> String {
+    func prepareSession(status: @escaping @MainActor (String) -> Void) async throws -> DictationTranscribing {
         try Task.checkCancellation()
-        let transcriber = try await transcriber()
-        try Task.checkCancellation()
-        try await ensureAssets(for: transcriber, status: status)
+        let module = try await transcriber(status: status)
         try Task.checkCancellation()
         let options = SpeechAnalyzer.Options(priority: .userInitiated, modelRetention: .lingering)
-        let analyzer = SpeechAnalyzer(modules: [transcriber], options: options)
-        if !settings.vocabulary.isEmpty {
+        let analyzer = SpeechAnalyzer(modules: [module], options: options)
+        let vocabulary = settings.vocabulary
+        if !vocabulary.isEmpty {
             let context = AnalysisContext()
-            context.contextualStrings[.general] = settings.vocabulary
+            context.contextualStrings[.general] = vocabulary
             try? await analyzer.setContext(context)
         }
-        let target = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber], considering: format) ?? format
+        do {
+            try await analyzer.prepareToAnalyze(in: nil)
+            try Task.checkCancellation()
+        } catch {
+            if !Task.isCancelled { await cache.invalidate() }
+            Task { await analyzer.cancelAndFinishNow() }
+            throw error
+        }
+        return AppleSpeechSession(transcriber: module, analyzer: analyzer, locale: settings.locale, cache: cache, partial: partial)
+    }
+}
+
+@available(macOS 26, *)
+private final class AppleSpeechSession: DictationTranscribing {
+    let transcriber: SpeechTranscriber
+    let analyzer: SpeechAnalyzer
+    let locale: Locale
+    let cache: SpeechModelCache
+    let partial: @MainActor (String) -> Void
+
+    init(transcriber: SpeechTranscriber, analyzer: SpeechAnalyzer, locale: Locale, cache: SpeechModelCache,
+         partial: @escaping @MainActor (String) -> Void) {
+        self.transcriber = transcriber
+        self.analyzer = analyzer
+        self.locale = locale
+        self.cache = cache
+        self.partial = partial
+    }
+
+    func transcribe(_ audio: AsyncThrowingStream<AVAudioPCMBuffer, Error>, format: AVAudioFormat) async throws -> String {
+        try Task.checkCancellation()
+        let target = await cache.target(for: format, locale: locale) {
+            await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [self.transcriber], considering: format)
+        }
         let converter = try PCMConverter(from: format, to: target)
         try Task.checkCancellation()
         let (inputs, feed) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .bufferingOldest(512))
-        let collector = Task { [partial] () throws -> String in
+        let analyzer = self.analyzer
+        let collector = Task { [partial, transcriber] () throws -> String in
             var final = ""
             for try await result in transcriber.results {
                 try Task.checkCancellation()
@@ -101,7 +147,10 @@ final class AppleSpeechEngine: DictationEngine {
                 collector.cancel()
                 // Cancellation already schedules teardown. Never wait on an unresponsive
                 // analyzer before reporting a route or conversion failure to the controller.
-                if !Task.isCancelled { Task { await analyzer.cancelAndFinishNow() } }
+                if !Task.isCancelled {
+                    await cache.invalidate()
+                    Task { await analyzer.cancelAndFinishNow() }
+                }
                 throw error
             }
         } onCancel: {

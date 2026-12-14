@@ -1,16 +1,69 @@
 import AudioToolbox
 import CoreAudio
+import Foundation
 
 /// Mutes the Mac's built-in speakers while the microphone listens, so sound from
 /// the speakers is not transcribed. Headphones and other outputs are left alone.
 /// The output comes back only if this guard muted it.
 @MainActor
 final class SpeakerGuard {
+    private static let queue = DispatchQueue(label: AppIdentity.bundleID + ".speakers", qos: .userInitiated)
+    private static let output = SpeakerOutput()
+    private var engaged = false
+
+    nonisolated static func shouldMute(transport: UInt32?, terminals: [UInt32]) -> Bool {
+        transport == kAudioDeviceTransportTypeBuiltIn && !terminals.isEmpty &&
+            terminals.allSatisfy { $0 == kAudioStreamTerminalTypeSpeaker || $0 == kAudioStreamTerminalTypeLFESpeaker }
+    }
+
+    func engage() {
+        guard !engaged else { return }
+        engaged = true
+        let output = Self.output
+        Self.queue.async { output.acquire() }
+    }
+
+    func release() {
+        guard engaged else { return }
+        engaged = false
+        let output = Self.output
+        Self.queue.async { output.release() }
+    }
+
+    /// On quit, finish any pending restore before the process exits.
+    static func shutdown() {
+        let output = Self.output
+        queue.sync { output.restore() }
+    }
+}
+
+/// Accessed on SpeakerGuard.queue. An overlapping session must not undo another's mute.
+private final class SpeakerOutput: @unchecked Sendable {
+    private var users = 0
+
+    func acquire() {
+        users += 1
+        if users == 1 { engage() }
+    }
+
+    func release() {
+        users -= 1
+        if users == 0 { restore() }
+    }
+
     private enum Change { case muted(AudioDeviceID), volume(AudioDeviceID, Float32) }
     private var change: Change?
 
-    func engage() {
-        guard change == nil, let device = Self.defaultOutput(), Self.isBuiltIn(device) else { return }
+    private func engage() {
+        guard change == nil,
+              let device = AudioDeviceProperties.value(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice),
+              let transport = AudioDeviceProperties.value(device, kAudioDevicePropertyTransportType),
+              transport == kAudioDeviceTransportTypeBuiltIn else { return }
+        let streams = AudioDeviceProperties.ids(device, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput)
+        let terminals = streams.map {
+            AudioDeviceProperties.value($0, kAudioStreamPropertyTerminalType) ?? kAudioStreamTerminalTypeUnknown
+        }
+        guard SpeakerGuard.shouldMute(transport: transport, terminals: terminals) else { return }
         if Self.isSettable(device, Self.mute) {
             guard Self.readUInt32(device, Self.mute) == 0, Self.writeUInt32(device, Self.mute, 1) else { return }
             change = .muted(device)
@@ -20,7 +73,7 @@ final class SpeakerGuard {
         }
     }
 
-    func release() {
+    func restore() {
         guard let change else { return }
         self.change = nil
         switch change {
@@ -34,22 +87,6 @@ final class SpeakerGuard {
     }
     private static var volume: AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume, mScope: kAudioDevicePropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
-    }
-
-    private static func defaultOutput() -> AudioDeviceID? {
-        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var device = AudioDeviceID(0)
-        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
-        let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device)
-        return status == noErr && device != 0 ? device : nil
-    }
-
-    private static func isBuiltIn(_ device: AudioDeviceID) -> Bool {
-        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyTransportType, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var transport = UInt32(0)
-        var size = UInt32(MemoryLayout<UInt32>.size)
-        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &transport) == noErr else { return false }
-        return transport == kAudioDeviceTransportTypeBuiltIn
     }
 
     private static func isSettable(_ device: AudioDeviceID, _ address: AudioObjectPropertyAddress) -> Bool {

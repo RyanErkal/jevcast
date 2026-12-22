@@ -31,6 +31,8 @@ public actor IMAPClient {
     let settings: Settings
     private let credential: @Sendable () async throws -> MailCredential
     private let makeTransport: TransportFactory
+    /// Shared by an account's connections. Nil for a single check, such as in Settings.
+    private let gate: MailSignInGate?
     let readTimeout: TimeInterval
     var transport: MailTransport?
     var framer = IMAPFramer()
@@ -47,6 +49,12 @@ public actor IMAPClient {
 
     public init(settings: Settings, credential: @escaping @Sendable () async throws -> MailCredential,
                 transport: @escaping TransportFactory = IMAPClient.networkTransport, readTimeout: TimeInterval = 60) {
+        self.init(settings: settings, credential: credential, transport: transport, readTimeout: readTimeout, gate: nil)
+    }
+
+    init(settings: Settings, credential: @escaping @Sendable () async throws -> MailCredential,
+         transport: @escaping TransportFactory, readTimeout: TimeInterval = 60, gate: MailSignInGate?) {
+        self.gate = gate
         self.settings = settings
         self.credential = credential
         self.makeTransport = transport
@@ -121,6 +129,7 @@ public actor IMAPClient {
 
     private func connect() async throws {
         disconnect()
+        try gate?.check()
         let server = try settings.server.validated()
         let transport = makeTransport(server.host, server.port, server.security == .tls)
         self.transport = transport
@@ -143,6 +152,7 @@ public actor IMAPClient {
             if capabilities.isEmpty { try await refreshCapabilities() }
             if status.status != .preauth {
                 let reply = try await authenticate()
+                gate?.accepted()
                 capabilities = Self.capabilities(from: reply.status.code) ?? []
                 if capabilities.isEmpty { try await refreshCapabilities() }
             }
@@ -195,6 +205,7 @@ public actor IMAPClient {
                 }
             }
         } catch MailError.commandFailed(_, .no, let text) where refusalCode.map(Self.temporaryRefusals.contains) == true {
+            gate?.refused(text)
             throw MailError.signInUnavailable(text)
         } catch MailError.commandFailed {
             throw MailError.signInFailed("Check the sign-in details and the account's IMAP access.")

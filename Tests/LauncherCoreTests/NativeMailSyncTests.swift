@@ -448,10 +448,12 @@ final class NativeMailSyncTests: XCTestCase {
         let sync = makeSync()
         for refusal in ["[UNAVAILABLE] LOGIN Server error - Please try again later", "[LIMIT] Rate limit hit", "[INUSE] Busy", "[SERVERBUG] Oops"] {
             server.signInRefusal = refusal
+            await sync.retryNow()
             guard case .failed = await sync.pass(.everything) else { return XCTFail(refusal + " must stay retryable") }
             guard case .failed(_, signIn: false) = await sync.state else { return XCTFail(refusal + " must not ask for a new password") }
         }
         server.signInRefusal = nil
+        await sync.retryNow()
         await pass(sync, .everything)
         guard case .ready = await sync.state else { return XCTFail("Sync must recover with the saved password") }
         for refusal in ["[AUTHENTICATIONFAILED] Bad", "[EXPIRED] Old password", "Refused without a code"] {
@@ -462,56 +464,78 @@ final class NativeMailSyncTests: XCTestCase {
     }
 
     func testABusySignInIsTriedFarLessOften() {
-        XCTAssertEqual((1...6).map { MailAccountSync.retryDelay(failures: $0, signInBusy: true) }, [300, 600, 1200, 2400, 3600, 3600])
-        XCTAssertEqual((1...7).map { MailAccountSync.retryDelay(failures: $0, signInBusy: false) }, [20, 40, 80, 160, 320, 600, 600])
+        XCTAssertEqual((1...6).map { MailSignInGate.delay(refusals: $0, base: MailSyncPolicy().signInWait) }, [300, 600, 1200, 2400, 3600, 3600])
     }
 
-    /// Opening folders while a server limits sign-ins must not sign in again before the wait ends.
-    func testOpeningFoldersDoesNotCutTheSignInWaitShort() async throws {
-        let sync = makeSync()
-        let start = Date()
-        async let waited = sync.waitForSignIn(0.5)
-        for id in 1...3 as ClosedRange<Int64> {
-            try await Task.sleep(nanoseconds: 50_000_000)
-            await sync.request(MailSyncRequest(mailboxes: [id]))
-        }
-        let request = await waited
-        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(start), 0.5)
-        XCTAssertTrue(request.all)
-        XCTAssertEqual(request.mailboxes, [1, 2, 3], "The folders you opened join the next pass")
+    private var signIns: Int { server.commands("AUTHENTICATE") + server.commands("LOGIN") }
 
-        let asked = Date()
-        async let early = sync.waitForSignIn(30)
-        try await Task.sleep(nanoseconds: 100_000_000)
-        await sync.retryNow()
-        _ = await early
-        XCTAssertLessThan(Date().timeIntervalSince(asked), 10, "Retry Sync does not wait")
-
-        await sync.retryNow()
-        let pressedBefore = Date()
-        _ = await sync.waitForSignIn(30)
-        XCTAssertLessThan(Date().timeIntervalSince(pressedBefore), 10, "A press during the pass before counts")
-        let next = Date()
-        _ = await sync.waitForSignIn(0.3)
-        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(next), 0.3, "One press gives one try")
-    }
-
-    /// Each retry signs in once: IDLE waits until the sync connection is in.
-    func testARetryAgainstABusyServerSignsInOnce() async throws {
+    /// Sync, IDLE, queued changes, and folder clicks share one wait: none asks the server before it ends.
+    func testNothingSignsInWhileTheServerLimitsSignIns() async throws {
         server.deliver(to: "INBOX", subject: "One")
         let sync = makeSync()
         await pass(sync, .everything)
         await sync.stop()
         server.signInRefusal = "[LIMIT] Rate limit hit"
-        await sync.syncClient.drop(); await sync.idleClient.drop()
         guard case .failed = await sync.pass(.everything) else { return XCTFail("The server refuses for now") }
-        // The first refused pass may already have started IDLE beside it.
+        // The first pass may have started IDLE beside it.
         try await Task.sleep(nanoseconds: 100_000_000)
-        let before = server.commands("AUTHENTICATE") + server.commands("LOGIN")
-        guard case .failed = await sync.pass(.everything) else { return XCTFail("The server refuses for now") }
+        let before = signIns
+        for _ in 1...3 { guard case .failed = await sync.pass(.everything) else { return XCTFail("Still waiting") } }
+        do { _ = try await sync.actionClient.select("INBOX"); XCTFail("Still waiting") } catch MailError.signInUnavailable {}
         try await Task.sleep(nanoseconds: 100_000_000)
-        XCTAssertEqual(server.commands("AUTHENTICATE") + server.commands("LOGIN"), before + 1)
+        XCTAssertEqual(signIns, before)
+        XCTAssertGreaterThan(sync.gate.remaining, 290)
         await sync.stop()
+    }
+
+    /// After the wait, one connection asks. IDLE does not ask beside it.
+    func testOneConnectionAsksAfterTheWait() async throws {
+        var policy = MailSyncPolicy(); policy.signInWait = 0.2
+        server.deliver(to: "INBOX", subject: "One")
+        let sync = makeSync(policy)
+        await pass(sync, .everything)
+        await sync.stop()
+        server.signInRefusal = "[LIMIT] Rate limit hit"
+        guard case .failed = await sync.pass(.everything) else { return XCTFail("The server refuses for now") }
+        try await Task.sleep(nanoseconds: 350_000_000)
+        let before = signIns
+        guard case .failed = await sync.pass(.everything) else { return XCTFail("The server refuses for now") }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(signIns, before + 1)
+        await sync.stop()
+    }
+
+    /// Opening folders while a server limits sign-ins must not end the wait. Retry Sync does.
+    func testOnlyRetrySyncEndsTheWaitEarly() async throws {
+        var policy = MailSyncPolicy(); policy.signInWait = 0.5
+        let sync = makeSync(policy)
+        sync.gate.refused("busy")
+        let start = Date()
+        async let waited = sync.waitForSignIn()
+        for id in 1...3 as ClosedRange<Int64> {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            await sync.request(MailSyncRequest(mailboxes: [id]))
+        }
+        let request = await waited
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(start), 0.45)
+        XCTAssertTrue(request.all)
+        XCTAssertEqual(request.mailboxes, [1, 2, 3], "The folders you opened join the next pass")
+
+        let patient = makeSync()
+        patient.gate.refused("busy")
+        async let early = patient.waitForSignIn()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        await patient.retryNow()
+        _ = await early
+        XCTAssertEqual(patient.gate.remaining, 0, "Retry Sync does not wait")
+
+        // Pressed while a pass was already asking: that refusal does not swallow the press.
+        await patient.retryNow()
+        patient.gate.refused("busy")
+        _ = await patient.waitForSignIn()
+        XCTAssertEqual(patient.gate.remaining, 0)
+        patient.gate.refused("busy")
+        XCTAssertGreaterThan(patient.gate.remaining, 1100, "Each refusal still waits longer")
     }
 
     /// The server is too busy to sign in, so the move was never sent: it waits and then runs.
@@ -530,6 +554,7 @@ final class NativeMailSyncTests: XCTestCase {
         XCTAssertEqual(queued.map(\.state), [.pending], "Not a move to review: nothing was sent")
         XCTAssertEqual(server.mailbox("INBOX")?.messages.count, 1)
         server.signInRefusal = nil
+        await sync.retryNow()
         await sync.replayOfflineActions()
         queued = try await store.offlineActions(accountID: account.id)
         XCTAssertTrue(queued.isEmpty)

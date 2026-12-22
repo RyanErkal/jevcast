@@ -4,11 +4,12 @@ import XCTest
 /// The list's selection colours against the list, by the WCAG 2 contrast formula. The list's own
 /// colours are measured from the `mail-workspace-bulk` snapshots (#ECECEC light, #323232 dark),
 /// the accents are the system blue of each appearance, and secondary text is the label colour
-/// (85% black or white) at `MailListWash.selectedTextOpacity`.
+/// (85% black or white) at `MailListWash.selectedTextOpacity`. The message on screen has the
+/// system's selection colour, with white text.
 final class MailListContrastTests: XCTestCase {
-    private struct Look { let list: [Double]; let accent: [Double]; let label: [Double] }
-    private let light = Look(list: [236, 236, 236], accent: [0, 122, 255], label: [0, 0, 0])
-    private let dark = Look(list: [50, 50, 50], accent: [10, 132, 255], label: [255, 255, 255])
+    private struct Look { let list: [Double]; let accent: [Double]; let label: [Double]; let selection: [Double] }
+    private let light = Look(list: [236, 236, 236], accent: [0, 122, 255], label: [0, 0, 0], selection: [0, 100, 225])
+    private let dark = Look(list: [50, 50, 50], accent: [10, 132, 255], label: [255, 255, 255], selection: [0, 89, 209])
 
     private func luminance(_ rgb: [Double]) -> Double {
         let channel = rgb.map { value -> Double in
@@ -29,14 +30,14 @@ final class MailListContrastTests: XCTestCase {
 
     func testSelectedRowsReadClearly() {
         for look in [light, dark] {
-            for opacity in [MailListWash.focusedOpacity, MailListWash.memberOpacity] {
-                let wash = over(look.accent, opacity, look.list)
-                let text = over(look.label, 0.85 * MailListWash.selectedTextOpacity, wash)
-                XCTAssertGreaterThanOrEqual(contrast(text, wash), 4.5, "Secondary text on a selected row")
-            }
+            let wash = over(look.accent, MailListWash.memberOpacity, look.list)
+            let text = over(look.label, 0.85 * MailListWash.selectedTextOpacity, wash)
+            XCTAssertGreaterThanOrEqual(contrast(text, wash), 4.5, "Secondary text on another selected row")
+            let onScreen = over([255, 255, 255], MailListWash.focusedTextOpacity, look.selection)
+            XCTAssertGreaterThanOrEqual(contrast(onScreen, look.selection), 4.5, "Secondary text on the message on screen")
             // The other rows of a selection have a 1-point accent outline: a non-text contrast of 3:1 or more.
             XCTAssertGreaterThanOrEqual(contrast(look.accent, look.list), 3)
-            XCTAssertGreaterThan(MailListWash.focusedOpacity, MailListWash.memberOpacity, "The message on screen stands out most")
+            XCTAssertGreaterThan(contrast(look.selection, look.list), contrast(wash, look.list), "The message on screen stands out most")
         }
     }
 

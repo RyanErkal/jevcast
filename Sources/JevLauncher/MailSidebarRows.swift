@@ -15,7 +15,7 @@ struct MailSidebarRow: View {
             Button(action: action) {
                 HStack(spacing: 7) {
                     Image(systemName: symbol).font(.system(size: 13, weight: selected ? .semibold : .regular))
-                        .frame(width: 17).foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                        .frame(width: 17).foregroundStyle(Color.accentColor)
                     Text(title).font(.system(size: 13, weight: selected ? .semibold : .regular)).lineLimit(1)
                     Spacer(minLength: 4)
                     if count > 0 {
@@ -46,7 +46,7 @@ struct MailSidebarRow: View {
             }
         }
         .frame(height: 31)
-        .background(selected ? Color.accentColor.opacity(0.14) : hovered ? Color.primary.opacity(0.04) : Color.clear,
+        .background(Color.primary.opacity(selected ? 0.11 : hovered ? 0.05 : 0),
                     in: RoundedRectangle(cornerRadius: 8))
         .onHover { hovered = $0 }
     }

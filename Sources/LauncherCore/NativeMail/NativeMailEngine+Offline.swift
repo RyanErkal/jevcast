@@ -24,12 +24,13 @@ extension NativeMailEngine {
 
     /// Read/flag failures may wait for a reconnect. A move is held for review whenever a
     /// connection ended after the command could have reached the server. Explicit offline mode
-    /// is the one case where a pending move is known not to have been sent.
+    /// and a server too busy to sign in are the cases where a move is known not to have been sent.
     func queueOfflineAction(_ action: MailOfflineAction, error: Error) async -> Bool {
         let transient = MailIOPolicy.isOffline || (error as? MailError)?.canQueueOffline == true || error is MailTransportError
         guard transient else { return false }
         var queued = action
-        if (action.kind == .move || action.kind == .archive) && !MailIOPolicy.isOffline {
+        let unsent = MailIOPolicy.isOffline || (error as? MailError)?.provesNothingSent == true
+        if (action.kind == .move || action.kind == .archive) && !unsent {
             queued.state = .review
             queued.lastError = "The move could not be confirmed. Check both folders before trying again."
         } else {

@@ -147,6 +147,8 @@ final class MailComposerTests: XCTestCase {
         }
         let wrong = SMTPClient(settings: settings, credential: { .password("nope") }, transport: { _, _, _ in server.connect() })
         do { try await wrong.verify(); XCTFail("A wrong password must fail") } catch MailError.signInFailed {}
+        server.badPasswordReply = "454 4.7.0 Temporary authentication failure"
+        do { try await wrong.verify(); XCTFail("A busy server must fail") } catch MailError.signInUnavailable {}
         server.startTLS = false
         do { try await client.verify(); XCTFail("STARTTLS is required on a STARTTLS account") } catch MailError.noSecureConnection {}
         XCTAssertTrue(server.delivered.isEmpty)

@@ -9,6 +9,8 @@ struct MailColumnDivider: View {
     let width: CGFloat
     /// What the column holds, for VoiceOver: "mailboxes" or "message list".
     let title: String
+    /// The sidebar has its own edge, so its divider only takes the pointer.
+    var drawsLine = true
     /// The width the pointer asks for. The page clamps it.
     let resize: (CGFloat) -> Void
     let end: () -> Void
@@ -19,8 +21,7 @@ struct MailColumnDivider: View {
     static let hitWidth: CGFloat = 9
 
     var body: some View {
-        Divider()
-            .padding(.top, WorkspaceLayout.controlsHeight)
+        Rectangle().fill(drawsLine ? AnyShapeStyle(.separator) : AnyShapeStyle(.clear)).frame(width: 1)
             .overlay {
                 Color.clear
                     .frame(width: Self.hitWidth)

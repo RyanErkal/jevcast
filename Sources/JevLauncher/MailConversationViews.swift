@@ -1,8 +1,8 @@
 import SwiftUI
 import LauncherCore
 
-/// How a row is selected. The list draws one wash per selected row: accent for the message on
-/// screen, a quieter accent for the other rows of a selection.
+/// How a row is selected. The list draws one highlight per selected row: the solid selection colour
+/// for the message on screen, a quiet accent for the other rows of a selection.
 enum MailRowHighlight: Equatable {
     case none, focused, member
 }
@@ -35,19 +35,20 @@ struct MailConversationSummaryRow: View, Equatable {
     var body: some View {
         let summary = conversation.latest.summary
         HStack(alignment: .top, spacing: 8) {
-            Circle().fill(conversation.hasUnread ? Color.accentColor : Color.clear).frame(width: 7, height: 7).padding(.top, 6)
+            Circle().fill(!conversation.hasUnread ? Color.clear : selection == .focused ? MailListWash.focusedText : .accentColor).frame(width: 7, height: 7).padding(.top, 6)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(marked(summary.sender))
                         .font(.system(size: MailStyle.sender, weight: conversation.hasUnread ? .bold : .medium)).lineLimit(1)
+                        .foregroundStyle(MailListWash.strong(selection))
                     Spacer(minLength: 6)
                     if isVIP { Image(systemName: "star.fill").foregroundStyle(.yellow).font(.caption) }
                     if conversation.messages.count > 1 {
                         Text("\(conversation.messages.count)").font(.system(size: MailStyle.meta, weight: .medium)).monospacedDigit()
-                            .foregroundStyle(quiet(.secondary)).padding(.horizontal, 5).background(Color.primary.opacity(0.08), in: Capsule())
+                            .foregroundStyle(quiet(.secondary)).padding(.horizontal, 5).background((selection == .focused ? MailListWash.focusedText.opacity(0.18) : Color.primary.opacity(0.08)), in: Capsule())
                     }
                     if conversation.hasAttachments { Image(systemName: "paperclip").font(.caption).foregroundStyle(quiet(.secondary)) }
-                    if conversation.isFlagged { Image(systemName: "flag.fill").font(.caption).foregroundStyle(.orange) }
+                    if conversation.isFlagged { Image(systemName: "flag.fill").font(.caption).foregroundStyle(selection == .focused ? MailListWash.focusedText : .orange) }
                     // The date keeps its place: the buttons under the pointer lie over it.
                     Text(MailRow.date(summary.date)).font(.system(size: MailStyle.meta)).monospacedDigit().foregroundStyle(quiet(.secondary))
                 }
@@ -58,7 +59,7 @@ struct MailConversationSummaryRow: View, Equatable {
                 }
                 Text(marked(conversation.subject.isEmpty ? "No subject" : conversation.subject))
                     .font(.system(size: MailStyle.subject))
-                    .foregroundStyle(conversation.hasUnread ? AnyShapeStyle(.primary) : quiet(MailListWash.readSubject))
+                    .foregroundStyle(conversation.hasUnread ? MailListWash.strong(selection) : quiet(MailListWash.readSubject))
                     .lineLimit(1)
                     .help(accountTitle ?? "")
                 let preview = Self.preview(summary.snippet)
@@ -107,7 +108,7 @@ struct MailConversationSummaryRow: View, Equatable {
     private func quiet(_ opacity: Double) -> AnyShapeStyle { MailListWash.text(selection, opacity: opacity) }
 
     private func marked(_ text: String) -> AttributedString {
-        highlight.isEmpty ? AttributedString(text) : MailStyle.highlighted(text, words: highlight)
+        highlight.isEmpty ? AttributedString(text) : MailStyle.highlighted(text, words: highlight, onSelection: selection == .focused)
     }
 
     /// The start of the message as one line.

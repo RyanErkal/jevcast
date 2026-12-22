@@ -6,6 +6,7 @@ final class FakeSMTPServer: @unchecked Sendable {
     struct Delivery { let from: String; let recipients: [String]; let data: Data }
     let lock = NSLock()
     var password = "app-password"
+    var badPasswordReply = "535 5.7.8 bad credentials"
     var extensions = ["AUTH PLAIN LOGIN", "8BITMIME", "SIZE 35882577"]
     var startTLS = false
     private(set) var deliveries: [Delivery] = []
@@ -97,7 +98,7 @@ final class FakeSMTPTransport: MailTransport, @unchecked Sendable {
             authLogin = 0
             let password = Data(base64Encoded: line).map { String(decoding: $0, as: UTF8.self) }
             signedIn = password == server.password
-            reply(signedIn ? "235 2.7.0 ok" : "535 5.7.8 bad credentials")
+            reply(signedIn ? "235 2.7.0 ok" : server.badPasswordReply)
             return
         }
         let upper = line.uppercased()
@@ -109,7 +110,7 @@ final class FakeSMTPTransport: MailTransport, @unchecked Sendable {
         } else if upper.hasPrefix("AUTH PLAIN ") {
             let payload = Data(base64Encoded: String(line.dropFirst(11))).map { String(decoding: $0, as: UTF8.self) } ?? ""
             signedIn = payload.split(separator: "\u{0}", omittingEmptySubsequences: false).last.map(String.init) == server.password
-            reply(signedIn ? "235 2.7.0 ok" : "535 5.7.8 bad credentials")
+            reply(signedIn ? "235 2.7.0 ok" : server.badPasswordReply)
         } else if upper == "AUTH LOGIN" {
             authLogin = 1
             reply("334 VXNlcm5hbWU6")

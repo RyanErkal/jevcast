@@ -4,7 +4,7 @@ import Foundation
 /// which takes the rest. Without a width you chose, the sidebar and list follow the panel's
 /// width and the reading setting. A width you drag to replaces that until you reset it. Every
 /// width is clamped, so the reader keeps at least `readerMinimum` points from the smallest panel
-/// (860) to the largest (1320).
+/// (860) up.
 public struct MailColumnLayout: Equatable, Sendable {
     /// Zero while the sidebar is hidden.
     public let sidebar: Double
@@ -13,6 +13,8 @@ public struct MailColumnLayout: Equatable, Sendable {
 
     public static let sidebarRange = 160.0...320.0
     public static let listRange = 240.0...560.0
+    /// Without the sidebar, the panel's Mail and Calendar switch lies above the list too.
+    public static let listMinimumAlone = 340.0
     /// The reader's width at the smallest panel with the default columns, rounded down.
     public static let readerMinimum = 420.0
     public static let dividerWidth = 1.0
@@ -45,7 +47,7 @@ public struct MailColumnLayout: Equatable, Sendable {
     public static func clampList(_ proposed: Double, total: Double, sidebar: Double) -> Double {
         let dividers = (sidebar > 0 ? 2 : 1) * dividerWidth
         let most = total - sidebar - readerMinimum - dividers
-        return clamp(proposed, low: listRange.lowerBound, high: min(listRange.upperBound, most))
+        return clamp(proposed, low: sidebar > 0 ? listRange.lowerBound : listMinimumAlone, high: min(listRange.upperBound, most))
     }
 
     /// Whole points, and never below `low`, even in a panel too narrow for every minimum.

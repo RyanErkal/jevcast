@@ -29,6 +29,8 @@ public actor MailAccountSync {
     let signal = MailSyncSignal()
     private var loop: Task<Void, Never>?
     private var idler: Task<Void, Never>?
+    nonisolated let gate: MailSignInGate
+    private var retriesNow = false
     var replayingOfflineActions = false
     var mailboxes: [NativeMailStore.Mailbox] = []
     private var listedAt: Date?
@@ -49,10 +51,11 @@ public actor MailAccountSync {
         self.account = account
         self.store = store
         self.policy = policy
+        gate = MailSignInGate(base: policy.signInWait)
         let imap = IMAPClient.Settings(server: account.imap, username: account.imapUsername)
-        syncClient = IMAPClient(settings: imap, credential: credential, transport: transport)
-        actionClient = IMAPClient(settings: imap, credential: credential, transport: transport)
-        idleClient = IMAPClient(settings: imap, credential: credential, transport: transport)
+        syncClient = IMAPClient(settings: imap, credential: credential, transport: transport, gate: gate)
+        actionClient = IMAPClient(settings: imap, credential: credential, transport: transport, gate: gate)
+        idleClient = IMAPClient(settings: imap, credential: credential, transport: transport, gate: gate)
         smtp = SMTPClient(settings: .init(server: account.smtp, username: account.smtpUsername), credential: credential, transport: transport)
         self.changed = changed
         self.report = report
@@ -74,6 +77,13 @@ public actor MailAccountSync {
     }
 
     public func request(_ request: MailSyncRequest) async { await signal.post(request) }
+
+    /// Checks everything now, also while waiting for a server that limits sign-ins: you asked.
+    public func retryNow() async {
+        retriesNow = true
+        gate.open()
+        await signal.post(.everything)
+    }
 
     /// After sleep or a network change: new connections, a new IDLE, and a full check now.
     public func wake() async {
@@ -103,6 +113,18 @@ public actor MailAccountSync {
 
     enum PassOutcome { case done(more: Bool), signIn, failed, cancelled }
 
+    /// Waits until the account may sign in again. What the list asks for meanwhile, such as when you
+    /// open a folder, joins the next pass. Only `retryNow` ends the wait early.
+    func waitForSignIn() async -> MailSyncRequest {
+        var request = MailSyncRequest.everything
+        while !Task.isCancelled, !retriesNow, gate.remaining > 0 {
+            if let more = await signal.wait(timeout: gate.remaining) { request.merge(more) }
+        }
+        // A press while the last pass still ran counts too, for one more try.
+        if retriesNow { gate.open(); retriesNow = false }
+        return request
+    }
+
     private func run() async {
         var request = MailSyncRequest.everything
         var failures = 0
@@ -112,6 +134,7 @@ public actor MailAccountSync {
             switch await pass(request) {
             case .done(let more):
                 failures = 0
+                retriesNow = false
                 if request.all { nextFullCheck = Date().addingTimeInterval(policy.periodic) }
                 // Read-ahead bodies come in short steps; new mail from IDLE still comes first.
                 // Frequent Inbox checks must not postpone checking other folders indefinitely.
@@ -123,6 +146,7 @@ public actor MailAccountSync {
                 return
             case .failed:
                 failures += 1
+                if gate.remaining > 0 { request = await waitForSignIn(); continue }
                 request = await signal.wait(timeout: min(600, 10 * pow(2, Double(min(failures, 6))))) ?? .everything
             case .cancelled:
                 guard !Task.isCancelled else { return }
@@ -140,7 +164,8 @@ public actor MailAccountSync {
             if mailboxes.isEmpty || (request.all && listedAt.map { Date().timeIntervalSince($0) > policy.listing } ?? true) {
                 try await list()
             }
-            startIdleIfNeeded()
+            // While sign-ins are limited, this connection asks alone, and IDLE starts once it is in.
+            if !gate.isLimited { startIdleIfNeeded() }
             let now = Date()
             // A folder is read once it has been opened; until then it costs nothing.
             let targets = mailboxes.filter { box in
@@ -155,6 +180,7 @@ public actor MailAccountSync {
                 await announce()
             }
             if visible { await refreshServerCounts() }
+            if gate.remaining == 0 { startIdleIfNeeded() }
             let more = try await prefetchBodies()
             let offlineMore = try await runOfflineWork()
             await replayOfflineActions()
@@ -495,8 +521,12 @@ public actor MailAccountSync {
 
     // MARK: IDLE
 
-    private func startIdleIfNeeded() {
-        guard idler == nil, mailboxes.contains(where: { $0.role == .inbox }) else { return }
+    var isIdling: Bool { idler != nil }
+
+    /// A pass can still be finishing when `stop` cancels it. IDLE started then would never be
+    /// cancelled, and `stop` would wait for its connection.
+    func startIdleIfNeeded() {
+        guard !Task.isCancelled, idler == nil, mailboxes.contains(where: { $0.role == .inbox }) else { return }
         idler = Task { await self.idleLoop() }
     }
 
@@ -516,6 +546,11 @@ public actor MailAccountSync {
                 try? await Task.sleep(nanoseconds: UInt64(policy.poll * 1_000_000_000))
                 await signal.post(.inboxOnly)
             } catch MailError.signInFailed {
+                return
+            } catch MailError.signInUnavailable {
+                // The sync connection still checks for mail. A later pass starts IDLE again. A
+                // cancelled one may already have a successor, which stays.
+                if !Task.isCancelled { idler = nil }
                 return
             } catch {
                 if Task.isCancelled { return }

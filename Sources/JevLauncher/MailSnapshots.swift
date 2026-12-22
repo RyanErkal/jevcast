@@ -40,6 +40,7 @@ enum MailSnapshots {
             panel("mail-workspace-drafts-compact", statusPage(workspace(drafts: true)), width: 980),
             panel("mail-workspace-drafts-smallest", statusPage(workspace(drafts: true)), width: 860),
             panel("mail-workspace-sidebar-hidden", sidebarHidden(), width: 980),
+            panel("mail-workspace-sidebar-hidden-smallest", sidebarHidden(), width: 860),
             panel("mail-workspace-drafts", statusPage(workspace(drafts: true))),
             panel("mail-workspace-search", MailPage(mail: workspace(search: true))),
             panel("mail-workspace-search-light", MailPage(mail: workspace(search: true)), width: 980),
@@ -104,16 +105,16 @@ enum MailSnapshots {
         return page
     }
 
-    /// The panel's Mail view as the launcher shows it below the search field: the page's own
-    /// content and footer, at the largest view size or a smaller panel's width.
+    /// Mail as its panel shows it: the page with the panel's own controls in its top row.
     /// `hover` shows that row's buttons as if the pointer were on it.
     static func panel(_ name: String, _ page: MailPage, width: CGFloat = 1320, hover: Int64? = nil) -> (String, AnyView, NSSize) {
-        let size = NSSize(width: width, height: 880 - LauncherMetrics.searchBarHeight)
-        let view = VStack(spacing: 0) {
-            Divider()
-            page.content().frame(maxWidth: .infinity, maxHeight: .infinity).environment(\.mailRowHoverPreview, hover)
-            Divider()
-            PageFooter(page: page, escapeClosesLauncher: false)
+        let size = NSSize(width: width, height: 880)
+        let field = NSTextField(string: page.mail?.search ?? "")
+        field.isBordered = false; field.drawsBackground = false; field.font = .systemFont(ofSize: 13)
+        let search = WorkspaceSearchState()
+        search.filled = !field.stringValue.isEmpty
+        let view = WorkspaceBarHost(chrome: WorkspaceChrome(current: .mail, field: field, search: search)) {
+            page.content().environment(\.mailRowHoverPreview, hover)
         }
         .frame(width: size.width, height: size.height)
         return (name, AnyView(view), size)

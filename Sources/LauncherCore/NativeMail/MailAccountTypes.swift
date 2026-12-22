@@ -29,6 +29,9 @@ public enum MailCredential: Sendable, Equatable {
 public enum MailError: Error, LocalizedError, Equatable {
     case commandFailed(command: String, status: IMAPStatus, text: String)
     case signInFailed(String)
+    /// The server could not check the sign-in now, such as an outage or a rate limit. The password
+    /// or token was not refused, so sync tries again later instead of asking for a new one.
+    case signInUnavailable(String)
     case noSecureConnection(host: String)
     case serverClosed(String)
     case uidValidityChanged(mailbox: String)
@@ -45,6 +48,8 @@ public enum MailError: Error, LocalizedError, Equatable {
             return "The mail server answered \(status.rawValue) to \(command)" + (text.isEmpty ? "." : ": \(text)")
         case .signInFailed(let text):
             return "The mail account could not sign in" + (text.isEmpty ? "." : ": \(text)") + " Check Settings › Mail. Password accounts can require an app password."
+        case .signInUnavailable(let text):
+            return "The mail server could not check the sign-in right now" + (text.isEmpty ? "." : ": \(text)")
         case .noSecureConnection(let host):
             return "\(host) does not offer a secure connection, so Jevcast did not sign in."
         case .serverClosed(let text):

@@ -521,8 +521,12 @@ public actor MailAccountSync {
 
     // MARK: IDLE
 
-    private func startIdleIfNeeded() {
-        guard idler == nil, mailboxes.contains(where: { $0.role == .inbox }) else { return }
+    var isIdling: Bool { idler != nil }
+
+    /// A pass can still be finishing when `stop` cancels it. IDLE started then would never be
+    /// cancelled, and `stop` would wait for its connection.
+    func startIdleIfNeeded() {
+        guard !Task.isCancelled, idler == nil, mailboxes.contains(where: { $0.role == .inbox }) else { return }
         idler = Task { await self.idleLoop() }
     }
 
@@ -544,8 +548,9 @@ public actor MailAccountSync {
             } catch MailError.signInFailed {
                 return
             } catch MailError.signInUnavailable {
-                // The sync connection still checks for mail. A later pass starts IDLE again.
-                idler = nil
+                // The sync connection still checks for mail. A later pass starts IDLE again. A
+                // cancelled one may already have a successor, which stays.
+                if !Task.isCancelled { idler = nil }
                 return
             } catch {
                 if Task.isCancelled { return }

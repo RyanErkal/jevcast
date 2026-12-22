@@ -463,6 +463,23 @@ final class NativeMailSyncTests: XCTestCase {
         }
     }
 
+    /// A pass that finishes after `stop` must not open IDLE again: nothing would ever end it.
+    func testACancelledPassNeverStartsIdle() async throws {
+        server.deliver(to: "INBOX", subject: "One")
+        let sync = makeSync()
+        await pass(sync, .everything)
+        await sync.stop()
+        let late = Task {
+            while !Task.isCancelled { await Task.yield() }
+            await sync.startIdleIfNeeded()
+        }
+        late.cancel()
+        await late.value
+        let idling = await sync.isIdling
+        XCTAssertFalse(idling)
+        await sync.stop()
+    }
+
     func testABusySignInIsTriedFarLessOften() {
         XCTAssertEqual((1...6).map { MailSignInGate.delay(refusals: $0, base: MailSyncPolicy().signInWait) }, [300, 600, 1200, 2400, 3600, 3600])
     }

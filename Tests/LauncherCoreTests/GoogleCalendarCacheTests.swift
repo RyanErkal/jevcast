@@ -8,7 +8,7 @@ final class GoogleCalendarCacheTests: XCTestCase {
 
     private let range = DateInterval(start: Date(timeIntervalSince1970: 1_796_083_200), duration: 90 * 86_400)
     private func calendar() throws -> GoogleCalendarInfo {
-        try JSONDecoder().decode(GoogleCalendarInfo.self, from: Data(#"{"id":"work","summary":"Work","backgroundColor":"#ff0000"}"#.utf8))
+        try JSONDecoder().decode(GoogleCalendarInfo.self, from: Data(##"{"id":"work","summary":"Work","backgroundColor":"#ff0000"}"##.utf8))
     }
     private func events(_ json: String) async throws -> [GoogleCalendarEvent] {
         let api = GoogleCalendarAPI { request in

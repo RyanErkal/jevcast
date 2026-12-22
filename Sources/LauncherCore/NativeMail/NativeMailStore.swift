@@ -169,13 +169,18 @@ public actor NativeMailStore {
     /// Records the server's message and unread counts, by mailbox row.
     public func setServerCounts(_ counts: [Int64: (total: Int, unread: Int)]) throws {
         guard !counts.isEmpty else { return }
+        var changed = false
         try db.transaction {
             for (rowID, count) in counts {
-                try db.run("UPDATE mailboxes SET server_total = ?, server_unread = ? WHERE ROWID = ?",
-                           [.int(Int64(count.total)), .int(Int64(count.unread)), .int(rowID)])
+                try db.run("""
+                    UPDATE mailboxes SET server_total = ?1, server_unread = ?2
+                    WHERE ROWID = ?3 AND (server_total IS NOT ?1 OR server_unread IS NOT ?2)
+                    """, [.int(Int64(count.total)), .int(Int64(count.unread)), .int(rowID)])
+                if db.changes > 0 { changed = true }
             }
         }
-        touched()
+        // The same counts again, as most checks find, are not a change to show.
+        if changed { touched() }
     }
 
     /// Moves the server's counts by what a change made here did, so the sidebar does not wait for

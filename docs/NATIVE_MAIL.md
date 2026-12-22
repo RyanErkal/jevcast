@@ -71,8 +71,10 @@ an action fails. Queued sends and changes stop if their source changes.
   headers, and a folder gets its newest 200 the first time it is opened. A
   folder that was never opened is not read. Older mail is read 250 messages at
   a time, only when the list scrolls past the last message on this Mac. Bodies
-  are downloaded when a message opens. The 30 newest inbox bodies up to 1 MB are
-  read ahead.
+  are downloaded when a message opens. The 100 newest inbox bodies up to 2 MB are
+  read ahead, and so are the two messages below and the one above the open
+  message, in any folder, unless the account's downloads are paused or it does
+  not keep attachments.
 - Searches cover UID ranges, never a whole folder, and each command stays
   inside the server's MESSAGELIMIT. Yahoo refuses a UID SEARCH that would find
   more than 1000 messages. A refused range is halved. CHANGEDSINCE is used only

@@ -29,10 +29,14 @@ final class MailModel: ObservableObject {
         didSet {
             mailboxIndex = Dictionary(mailboxes.map { ($0.rowID, $0) }, uniquingKeysWith: { first, _ in first })
             accountCount = Set(mailboxes.map(\.accountID)).count
-            conversationCache = nil
+            // The grouping and the row buttons read each mailbox's account and role, not its counts.
+            if !Self.sameFolders(oldValue, mailboxes) { conversationCache = nil }
         }
     }
     private(set) var accountCount = 0
+    private static func sameFolders(_ a: [MailMailbox], _ b: [MailMailbox]) -> Bool {
+        a.count == b.count && zip(a, b).allSatisfy { $0.rowID == $1.rowID && $0.url == $1.url && $0.role == $1.role }
+    }
     /// Mailboxes by row ID. Rows ask for their mailbox on every redraw, so this is a lookup, not a search.
     private(set) var mailboxIndex: [Int64: MailMailbox] = [:]
     /// The list grouped into conversations. Grouping reads every loaded row, so it runs once per
@@ -660,7 +664,7 @@ final class MailModel: ObservableObject {
             // Removals older than two minutes are Mail's business again.
             self.removing = self.removing.filter { Date().timeIntervalSince($0.value) < 120 }
             let scopeChanged = Self.query(place, search, self.mailboxes).mailboxes != Self.query(place, search, boxes).mailboxes
-            self.mailboxes = boxes
+            if self.mailboxes != boxes { self.mailboxes = boxes }
             if scopeChanged { self.syncPlace() }
             self.confirmReads(page.messages.map { ($0.rowID, $0.read) } + states.map { ($0.key, $0.value.read) })
             let messages = page.messages.filter { self.removing[$0.rowID] == nil }
@@ -825,7 +829,7 @@ final class MailModel: ObservableObject {
                 self.fingerprint = "" // Retry at the next poll after a transient read failure.
                 return
             }
-            self.mailboxes = boxes
+            if self.mailboxes != boxes { self.mailboxes = boxes }
             self.removing = self.removing.filter { Date().timeIntervalSince($0.value) < 120 }
             self.confirmReads(states.map { ($0.key, $0.value.read) } + newer.map { ($0.rowID, $0.read) })
             let query = Self.query(place, search, boxes)
@@ -880,7 +884,9 @@ final class MailModel: ObservableObject {
         }
         if messages != rows { messages = rows }
         let hadSelection = !selectedMessageIDs.isEmpty
-        selectedMessageIDs.formIntersection(Set(rows.map(\.rowID)))
+        let stillListed = selectedMessageIDs.intersection(rows.map(\.rowID))
+        // Assigning redraws Mail, so a refresh that found nothing new assigns nothing.
+        if stillListed != selectedMessageIDs { selectedMessageIDs = stillListed }
         if selectionAnchorID.map(selectedMessageIDs.contains) != true { selectionAnchorID = selectedMessageIDs.first }
         if let selectedID, let current = rows.first(where: { $0.rowID == selectedID }) {
             // The message on screen is always one of the selected rows, so ⌫ never acts on a row
@@ -1152,7 +1158,8 @@ final class MailModel: ObservableObject {
         bodies.insert(body, for: rowID)
     }
 
-    /// Reads the messages above and below in the background, so the next one opens at once.
+    /// Reads the messages above and below in the background, so the next one opens at once. A
+    /// Jevcast account downloads the small ones this Mac does not have yet.
     private func prefetchNeighbours(of rowID: Int64, root: String) {
         guard !isDemo else { return }
         guard let index = messages.firstIndex(where: { $0.rowID == rowID }) else { return }
@@ -1165,7 +1172,12 @@ final class MailModel: ObservableObject {
             try? await Task.sleep(for: .milliseconds(85))
             for (id, box) in wanted {
                 guard !Task.isCancelled, self?.selectedID == rowID else { return }
-                if let loaded = await Task.detached(priority: .utility, operation: { Self.loadBody(root: root, box: box, rowID: id) }).value {
+                var loaded = await Task.detached(priority: .utility, operation: { Self.loadBody(root: root, box: box, rowID: id) }).value
+                if loaded == nil, NativeMailCenter.isNativeRoot(root), let engine = NativeMailCenter.activeEngine {
+                    guard !Task.isCancelled, await engine.prefetchBody(id), !Task.isCancelled else { continue }
+                    loaded = await Task.detached(priority: .utility, operation: { Self.loadBody(root: root, box: box, rowID: id) }).value
+                }
+                if let loaded {
                     guard !Task.isCancelled, let self, self.root == root, self.indexIdentity == identity else { return }
                     self.bodies.insert(loaded, for: id, prefetched: true)
                 }

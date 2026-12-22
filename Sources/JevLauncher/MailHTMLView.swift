@@ -97,15 +97,17 @@ struct MailHTMLView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        config.defaultWebpagePreferences.allowsContentJavaScript = false
-        config.preferences.javaScriptCanOpenWindowsAutomatically = false
-        let view = WKWebView(frame: .zero, configuration: config)
+        let view = MailWebViewSpare.take()
         Self.applySurface(surface, to: view)
         context.coordinator.surface = surface
         view.navigationDelegate = context.coordinator
         return view
+    }
+
+    static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
+        coordinator.retire(view)
+        // A view whose page crashed is not used again.
+        if !coordinator.showingFailure { MailWebViewSpare.keep(view) }
     }
 
     /// A page and a card are white, as in Mail, because most HTML mail assumes one; the mail's own
@@ -266,6 +268,13 @@ struct MailHTMLView: NSViewRepresentable {
                 return
             }
             awaiting = (navigation, document, hasContent)
+        }
+
+        /// The reader is done with the view. Nothing of this message may act on it after this.
+        func retire(_ view: WKWebView) {
+            pending = nil; awaiting = nil; currentNavigation = nil
+            retryButton?.removeFromSuperview()
+            scroll?.detach(view)
         }
 
         /// Hides the old message until WebKit commits the new one. The pane shows meanwhile, and a

@@ -104,19 +104,23 @@ extension NativeMailStore {
     /// Flag changes the server reported. A message waiting to leave stays hidden.
     public func updateFlags(_ changes: [(uid: UInt32, flags: [String])], in mailbox: Int64) throws {
         guard !changes.isEmpty else { return }
+        var changed = false
         try db.transaction {
             for change in changes {
                 var message = SyncedMessage(uid: change.uid, date: Date())
                 message.apply(flags: change.flags)
                 try db.run("""
-                    UPDATE messages SET read = ?, flagged = ?, answered = ?, deleted = CASE WHEN pending_hide = 1 THEN 1 ELSE ? END
-                    WHERE mailbox = ? AND remote_uid = ?
+                    UPDATE messages SET read = ?1, flagged = ?2, answered = ?3, deleted = CASE WHEN pending_hide = 1 THEN 1 ELSE ?4 END
+                    WHERE mailbox = ?5 AND remote_uid = ?6 AND (read IS NOT ?1 OR flagged IS NOT ?2 OR answered IS NOT ?3
+                        OR deleted IS NOT CASE WHEN pending_hide = 1 THEN 1 ELSE ?4 END)
                     """, [.int(message.read ? 1 : 0), .int(message.flagged ? 1 : 0), .int(message.answered ? 1 : 0),
                           .int(message.deleted ? 1 : 0), .int(mailbox), .int(Int64(change.uid))])
+                if db.changes > 0 { changed = true }
             }
-            try refreshCounts(mailbox)
+            if changed { try refreshCounts(mailbox) }
         }
-        touched()
+        // A server without CONDSTORE sends every flag at each check; most are the ones stored here.
+        if changed { touched() }
     }
 
     /// Drops messages the server no longer has, with their bodies. `removedHere` means Jevcast just
@@ -231,6 +235,11 @@ extension NativeMailStore {
 
     private func removeBody(_ rowID: Int64, mailboxRowID: Int64, url: String) {
         try? FileManager.default.removeItem(at: bodyURL(rowID, mailboxRowID: mailboxRowID, url: url))
+    }
+
+    /// The message's size on the server, or 0 when it is not known.
+    func size(of rowID: Int64) throws -> Int64 {
+        try db.rows("SELECT size FROM messages WHERE ROWID = ?", [.int(rowID)]).first?.first?.int ?? 0
     }
 
     public func hasBody(_ rowID: Int64) throws -> Bool {

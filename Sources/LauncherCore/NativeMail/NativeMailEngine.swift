@@ -12,6 +12,9 @@ public actor NativeMailEngine {
     private let notice: @Sendable (String, String) -> Void
     public private(set) var accounts: [NativeMailAccount] = []
     var syncs: [String: MailAccountSync] = [:]
+    /// Small bodies being downloaded, by message, so opening one that is being read ahead waits for
+    /// that download instead of starting another.
+    private var downloads: [Int64: Task<Void, Error>] = [:]
 
     public init(store: NativeMailStore, policy: MailSyncPolicy = MailSyncPolicy(),
                 credential: @escaping @Sendable (NativeMailAccount) async throws -> MailCredential,
@@ -260,10 +263,41 @@ public actor NativeMailEngine {
     @discardableResult
     public func fetchBody(_ rowID: Int64) async throws -> Bool {
         if try await store.hasBody(rowID) { return true }
-        let (location, sync) = try await target(rowID)
-        try await store.saveBody(rowID, raw: try await sync.body(location))
+        try await download(rowID)
         changed()
         return true
+    }
+
+    /// Reads the body of a message beside the one on screen, so it opens at once. Only a small one,
+    /// and only where the account's offline settings keep whole messages. A failure stays quiet:
+    /// opening the message tries again.
+    @discardableResult
+    public func prefetchBody(_ rowID: Int64) async -> Bool {
+        guard let location = try? await store.location(of: rowID),
+              let offline = try? await store.offlinePolicy(for: location.mailbox.account), !offline.paused, offline.downloadAttachments,
+              let size = try? await store.size(of: rowID), isSmall(size) else { return false }
+        if (try? await store.hasBody(rowID)) == true { return true }
+        return (try? await download(rowID)) != nil
+    }
+
+    /// Zero is a size the server did not give.
+    private func isSmall(_ size: Int64) -> Bool { size > 0 && size <= policy.prefetchMaxSize }
+
+    private func download(_ rowID: Int64) async throws {
+        let (location, sync) = try await target(rowID)
+        guard isSmall(try await store.size(of: rowID)) else {
+            // Moving on from a large message stops its download.
+            try await store.saveBody(rowID, raw: try await sync.body(location))
+            return
+        }
+        if let running = downloads[rowID] { return try await running.value }
+        // A task of its own: moving on from a small message lets it finish. Cancelling a command
+        // part way drops the connection, and the next message would wait for a new sign-in.
+        let store = self.store
+        let task = Task { try await store.saveBody(rowID, raw: try await sync.body(location)) }
+        downloads[rowID] = task
+        defer { downloads[rowID] = nil }
+        try await task.value
     }
 
     private func original(_ rowID: Int64) async throws -> (NativeMailStore.Location, MailAccountSync, Data, MIMEMessage) {

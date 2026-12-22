@@ -82,8 +82,9 @@ extension MailModel {
     /// Metadata is retained only for messages whose body was actually read. It can refine
     /// fallback reference grouping and attachment badges without loading every body.
     func rememberConversationMetadata(_ message: MailSummary, detail: MIMEMessage, providerThreadID: Int64? = nil) {
-        conversationHeaders[message.rowID] = MailConversationHeader(message: detail,
-                                                                       providerThreadID: providerThreadID ?? (message.conversation != message.rowID ? message.conversation : nil))
-        if !detail.attachments.isEmpty { conversationAttachments.insert(message.rowID) }
+        let header = MailConversationHeader(message: detail, providerThreadID: providerThreadID ?? (message.conversation != message.rowID ? message.conversation : nil))
+        // Opening a message again teaches nothing new, so the list is not grouped again.
+        if conversationHeaders[message.rowID] != header { conversationHeaders[message.rowID] = header }
+        if !detail.attachments.isEmpty, !conversationAttachments.contains(message.rowID) { conversationAttachments.insert(message.rowID) }
     }
 }

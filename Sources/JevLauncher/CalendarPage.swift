@@ -93,7 +93,7 @@ final class CalendarPage: ObservableObject, LauncherPage {
     private var changeWork: Task<Void, Never>?
     /// Fetched windows, newest last, kept across openings so the view shows at once. Each window covers
     /// the month on screen and the months either side, so ↑ and ↓ and a week inside it need no fetch.
-    /// Cleared when Calendar changes. Google events are read again once they are two minutes old.
+    /// Windows with this Mac's events go when Calendar changes. Google events are read again once they are two minutes old.
     private struct Window { let key: String; let range: DateInterval; let events: [Event]; let at: Date }
     private static var cache: [Window] = []
     private static var cacheObserver: NSObjectProtocol?
@@ -226,7 +226,7 @@ final class CalendarPage: ObservableObject, LauncherPage {
                 self.changeWork = Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 400_000_000)
                     guard !Task.isCancelled, let self else { return }
-                    Self.cache = []; if self.usesMac { self.load() }
+                    Self.forgetMacEvents(); if self.usesMac { self.load() }
                 }
             }
         }
@@ -375,7 +375,8 @@ final class CalendarPage: ObservableObject, LauncherPage {
                 day = next
             }
         }
-        byDay = result
+        // The same events again, as most refreshes find, draw nothing.
+        if byDay != result { byDay = result }
         // The details follow the event when it changes, and close when it is gone.
         if let selected = selectedEvent, editing == nil {
             let next = events.first { $0.id == selected.id }
@@ -424,47 +425,65 @@ final class CalendarPage: ObservableObject, LauncherPage {
         let macTask: Task<[Event], Never>? = readsMac ? Task.detached(priority: priority) { Self.fetch(store, window) } : nil
         fetchTask = macTask
         work = Task { @MainActor [weak self] in
-            var found = await macTask?.value ?? []
-            var failure: String?
-            if shown == nil && !found.isEmpty && !Task.isCancelled {
-                self?.events = found.filter { $0.start < range.end && $0.end > range.start }
-                self?.group()
+            // Each account's events: what is known now, then what Google sends.
+            var parts: [Int: [Event]] = [:]
+            for (index, account) in google.enumerated() {
+                if let shown { parts[index] = shown.filter { $0.accountID == account.identity } }
+                else if let saved = await account.savedEvents(covering: range) { parts[index] = Self.events(saved.events, of: account, calendars: saved.calendars) }
             }
+            guard !Task.isCancelled else { return }
+            func combined(_ local: [Event]) -> [Event] { Self.merged(local: local, google: google.indices.flatMap { parts[$0] ?? [] }) }
+            if shown == nil, !parts.isEmpty { self?.show(combined([]), in: range) }
+            let local = await macTask?.value ?? []
+            guard !Task.isCancelled else { return }
+            if shown == nil, !local.isEmpty { self?.show(combined(local), in: range) }
+            var failure: String?
             await withTaskGroup(of: (Int, Result<[Event], Error>).self) { group in
                 for (index, account) in google.enumerated() {
                     group.addTask { @MainActor in
-                        do { return (index, .success(try await Self.googleEvents(account, window, refreshCalendars: refreshGoogle))) }
+                        do { return (index, .success(try await Self.googleEvents(account, window, refreshCalendars: refreshGoogle, saves: true))) }
                         catch { return (index, .failure(error)) }
                     }
                 }
-                var parts: [(Int, [Event])] = []
                 for await (index, result) in group {
+                    guard !Task.isCancelled else { return }
                     switch result {
-                    case .success(let events): parts.append((index, events))
+                    case .success(let events):
+                        parts[index] = events
+                        // One slow account does not hold back the others.
+                        self?.show(combined(local), in: range)
                     case .failure(let error):
-                        if !(error is CancellationError) {
-                            failure = error.localizedDescription
-                            let account = google[index]
-                            let old = (shown ?? []).filter { $0.accountID == account.identity }
-                            parts.append((index, old))
+                        guard !(error is CancellationError) else { continue }
+                        failure = error.localizedDescription
+                        // A failed account keeps the events it had. One that must sign in again does not
+                        // show its saved events, which would hide that they are old.
+                        if error as? GoogleCalendarError == .signInRequired {
+                            google[index].forgetSavedEvents()
+                            if shown == nil { parts[index] = nil; self?.show(combined(local), in: range) }
                         }
                     }
                 }
-                found = Self.merged(local: found, google: parts.sorted(by: { $0.0 < $1.0 }).flatMap { $0.1 })
             }
             guard !Task.isCancelled, let self else { return }
             self.loading = false
+            let found = Self.inOrder(combined(local))
             if let failure, !readsMac, found.isEmpty, shown == nil {
                 self.events = []; self.group(); self.errorMessage = failure
                 return
             }
             self.notice = failure
-            found.sort { ($0.allDay ? 0 : 1, $0.start, $0.id) < ($1.allDay ? 0 : 1, $1.start, $1.id) }
-            // A failed source keeps its last good events on screen and is tried again at the next step.
+            // A failed source is tried again at the next step.
             if failure == nil { Self.store(window, found, key: self.cacheKey) }
-            let visible = found.filter { $0.start < range.end && ($0.end > range.start || $0.start >= range.start) }
-            self.events = visible; self.group()
+            self.show(found, in: range)
         }
+    }
+    private static func inOrder(_ events: [Event]) -> [Event] {
+        events.sorted { ($0.allDay ? 0 : 1, $0.start, $0.id) < ($1.allDay ? 0 : 1, $1.start, $1.id) }
+    }
+    /// Shows the events of the days on screen.
+    private func show(_ found: [Event], in range: DateInterval) {
+        events = Self.inOrder(found.filter { $0.start < range.end && ($0.end > range.start || $0.start >= range.start) })
+        group()
     }
     /// Only merge the same iCalendar occurrence. Titles are never event identifiers.
     nonisolated static func merged(local: [Event], google: [Event]) -> [Event] {
@@ -510,11 +529,13 @@ final class CalendarPage: ObservableObject, LauncherPage {
     }
     /// Forgets fetched events, so the next load reads them again. Used after a change made here.
     static func clearCache() { cache = [] }
-    /// Clears the cache when Calendar changes, also while the view is closed.
+    /// This Mac's calendars changed. A Google-only window holds none of their events, so it stays.
+    private static func forgetMacEvents() { cache.removeAll { !$0.key.hasPrefix(Source.google.rawValue + "|") } }
+    /// Drops windows with this Mac's events when Calendar changes, also while the view is closed.
     private static func watchStore() {
         guard cacheObserver == nil else { return }
         cacheObserver = NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { cache = [] }
+            MainActor.assumeIsolated { forgetMacEvents() }
         }
     }
     /// Reads EventKit off the main thread. Cancelled events and declined invitations are left out.
@@ -593,9 +614,15 @@ final class CalendarPage: ObservableObject, LauncherPage {
     func setEvents(_ next: [Event]) { events = next; group() }
 
     /// One Google account's events as calendar events. The ID carries the account, so two accounts never collide.
-    static func googleEvents(_ account: GoogleCalendarAccount, _ range: DateInterval, refreshCalendars: Bool) async throws -> [Event] {
+    /// `saves` keeps them for the next opening.
+    static func googleEvents(_ account: GoogleCalendarAccount, _ range: DateInterval, refreshCalendars: Bool, saves: Bool = false) async throws -> [Event] {
         let found = try await account.load(range, refreshCalendars: refreshCalendars)
-        let calendars = Dictionary(account.calendars.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        if saves { account.saveEvents(found, in: range) }
+        return events(found, of: account, calendars: account.calendars)
+    }
+
+    private static func events(_ found: [GoogleCalendarEvent], of account: GoogleCalendarAccount, calendars: [GoogleCalendarInfo]) -> [Event] {
+        let calendars = Dictionary(calendars.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let prefix = account.identity.uuidString + ":"
         return found.map { event in
             let info = calendars[event.calendarID]

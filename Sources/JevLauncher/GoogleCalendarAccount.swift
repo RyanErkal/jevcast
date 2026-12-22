@@ -5,7 +5,10 @@ import LauncherCore
 /// Calendar has its own token and opt-in. A Mail sign-in never grants Calendar access.
 @MainActor
 final class GoogleCalendarAccount: ObservableObject {
-    static let shared = GoogleCalendarAccount()
+    static let shared = GoogleCalendarAccount(cache: storedEvents)
+    /// Where the app's own accounts keep their last events. Tests and snapshots pass none.
+    static let storedEvents = GoogleCalendarCache(folder: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent(AppIdentity.name + "/Calendar", isDirectory: true))
     nonisolated static let tokenKey = "calendar-google-oauth-token"
     nonisolated static let clientKey = "calendarGoogleClientID"
     nonisolated static let secretKey = "calendar-google-client-secret"
@@ -20,6 +23,7 @@ final class GoogleCalendarAccount: ObservableObject {
     private let defaults: UserDefaults
     private let api: GoogleCalendarAPI
     private let http: MailOAuthHTTP
+    private let cache: GoogleCalendarCache?
     private let readToken: () throws -> MailOAuthToken?
     private let saveToken: (MailOAuthToken) throws -> Void
     private let deleteToken: () throws -> Void
@@ -37,6 +41,7 @@ final class GoogleCalendarAccount: ObservableObject {
     private var clientDefaultsKey: String { Self.clientKey + suffix }
 
     init(slot: String = "", defaults: UserDefaults = .standard, api: GoogleCalendarAPI = .init(), http: MailOAuthHTTP = .init(),
+         cache: GoogleCalendarCache? = nil,
          readToken: (() throws -> MailOAuthToken?)? = nil, saveToken: ((MailOAuthToken) throws -> Void)? = nil,
          deleteToken: (() throws -> Void)? = nil, readSecret: (() throws -> String?)? = nil,
          writeSecret: ((String?) throws -> Void)? = nil,
@@ -48,7 +53,7 @@ final class GoogleCalendarAccount: ObservableObject {
         let suffix = Self.suffix(slot)
         let tokenAccount = Self.tokenKey + suffix, secretAccount = Self.secretKey + suffix, clientKey = Self.clientKey + suffix
         self.slot = slot
-        self.defaults = defaults; self.api = api; self.http = http
+        self.defaults = defaults; self.api = api; self.http = http; self.cache = cache
         self.readToken = readToken ?? {
             try GoogleCalendarAPI.requireOnline()
             guard let text = try KeychainStore.read(account: tokenAccount), let data = text.data(using: .utf8) else { return nil }
@@ -102,6 +107,7 @@ final class GoogleCalendarAccount: ObservableObject {
         else if previousID != client.clientID { try writeSecret(nil) }
         try saveToken(token)
         pendingChange?.cancel()
+        forgetSavedEvents()
         identity = UUID()
         defaults.set(identity.uuidString, forKey: "calendarGoogleIdentity" + suffix)
         editingAllowed = editing
@@ -140,6 +146,7 @@ final class GoogleCalendarAccount: ObservableObject {
 
     func disconnect() throws {
         try deleteToken()
+        forgetSavedEvents()
         pendingChange?.cancel()
         refresh?.cancel(); refresh = nil; generation = UUID()
         defaults.set(false, forKey: connectedKey)
@@ -175,6 +182,24 @@ final class GoogleCalendarAccount: ObservableObject {
         try Task.checkCancellation()
         guard generation == current, connected, selected == enabledIDs else { throw CancellationError() }
         return result
+    }
+
+    /// The events saved for this sign-in and its chosen calendars, when they cover `range`.
+    func savedEvents(covering range: DateInterval) async -> GoogleCalendarCache.Snapshot? {
+        guard connected, let cache, let saved = await cache.read(slot: slot),
+              connected, saved.identity == identity, saved.covers(range) else { return nil }
+        // Before the first list of calendars, only a choice you made is known here.
+        let choosesByDefault = calendars.isEmpty && defaults.stringArray(forKey: enabledKey) == nil
+        guard choosesByDefault || saved.enabledIDs == enabledIDs.intersection(saved.calendars.map(\.id)) else { return nil }
+        return saved
+    }
+
+    func forgetSavedEvents() { cache?.remove(slot: slot) }
+
+    /// Keeps `events` for the next opening. Only a window with today in it: that is where Calendar opens.
+    func saveEvents(_ events: [GoogleCalendarEvent], in range: DateInterval, now: Date = Date()) {
+        guard connected, let cache, range.contains(now) else { return }
+        cache.save(.init(identity: identity, enabledIDs: enabledIDs, range: range, calendars: calendars, events: events), slot: slot)
     }
 
     private func acceptCalendars(_ list: [GoogleCalendarInfo]) {
@@ -237,7 +262,7 @@ final class GoogleCalendarAccount: ObservableObject {
 /// Every connected Google Calendar account. The first one is the original account; more can be added.
 @MainActor
 final class GoogleCalendarAccounts: ObservableObject {
-    static let shared = GoogleCalendarAccounts(primary: .shared, defaults: .standard, make: { GoogleCalendarAccount(slot: $0) })
+    static let shared = GoogleCalendarAccounts(primary: .shared, defaults: .standard, make: { GoogleCalendarAccount(slot: $0, cache: GoogleCalendarAccount.storedEvents) })
     @Published private(set) var all: [GoogleCalendarAccount]
     private let defaults: UserDefaults?
     private let make: (String) -> GoogleCalendarAccount

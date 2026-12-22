@@ -9,9 +9,14 @@ public enum MeetingLink {
         ("teams.live.com", "/meet"), ("webex.com", "/"), ("facetime.apple.com", "/join"), ("whereby.com", "/")
     ]
 
+    private static let hosts = Set(services.map(\.host))
+    /// Made once: a calendar asks for every event, and making a detector costs more than using it.
+    private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
     public static func find(in texts: [String?]) -> URL? {
-        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
-        for text in texts.compactMap({ $0 }) where !text.isEmpty {
+        guard let detector else { return nil }
+        // Finding links is slow, so a text that names no call service is not searched.
+        for text in texts.compactMap({ $0 }) where hosts.contains(where: { text.range(of: $0, options: .caseInsensitive) != nil }) {
             var found: URL?
             // Stops at the first call link instead of collecting every link in long notes.
             detector.enumerateMatches(in: text, range: NSRange(text.startIndex..., in: text)) { match, _, stop in

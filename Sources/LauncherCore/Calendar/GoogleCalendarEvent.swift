@@ -20,7 +20,7 @@ public enum GoogleCalendarError: Error, LocalizedError, Equatable {
     }
 }
 
-public struct GoogleCalendarInfo: Decodable, Equatable, Identifiable, Sendable {
+public struct GoogleCalendarInfo: Codable, Equatable, Identifiable, Sendable {
     public let id: String
     public let summary: String
     public let backgroundColor: String?
@@ -32,19 +32,19 @@ public struct GoogleCalendarInfo: Decodable, Equatable, Identifiable, Sendable {
     public var writable: Bool { accessRole == "owner" || accessRole == "writer" }
 }
 
-public struct CalendarGuest: Equatable, Sendable {
+public struct CalendarGuest: Codable, Equatable, Sendable {
     public let name: String
     public let response: String
     public init(name: String, response: String) { self.name = name; self.response = response }
 }
 
-public struct CalendarAttachment: Equatable, Sendable {
+public struct CalendarAttachment: Codable, Equatable, Sendable {
     public let title: String
     public let url: URL
     public init(title: String, url: URL) { self.title = title; self.url = url }
 }
 
-public struct GoogleCalendarEvent: Equatable, Identifiable, Sendable {
+public struct GoogleCalendarEvent: Codable, Equatable, Identifiable, Sendable {
     public let id: String
     public let calendarID: String
     public let title: String
@@ -91,8 +91,11 @@ public enum CalendarLinks {
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private static let linkExpression = try? NSRegularExpression(pattern: #"(?is)<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>"#)
+
     public static func noteLinks(_ html: String) -> [CalendarAttachment] {
-        guard let expression = try? NSRegularExpression(pattern: #"(?is)<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>"#) else { return [] }
+        // Most notes hold no link, and a calendar has thousands of notes.
+        guard let expression = linkExpression, html.range(of: "<a", options: .caseInsensitive) != nil else { return [] }
         return expression.matches(in: html, range: NSRange(html.startIndex..., in: html)).compactMap { match in
             guard let address = Range(match.range(at: 1), in: html), let title = Range(match.range(at: 2), in: html),
                   let url = web(plainNotes(String(html[address]))) else { return nil }
@@ -157,6 +160,16 @@ struct GoogleEventPayload: Decodable {
             myEmail: own?.email, free: transparency == "transparent")
     }
 
+    /// Making a formatter costs far more than reading a date with it. These are set once and only
+    /// read after that, which ISO8601DateFormatter allows from any thread.
+    nonisolated(unsafe) private static let wholeSeconds = internetFormatter([.withInternetDateTime])
+    nonisolated(unsafe) private static let fractionalSeconds = internetFormatter([.withInternetDateTime, .withFractionalSeconds])
+    private static func internetFormatter(_ options: ISO8601DateFormatter.Options) -> ISO8601DateFormatter {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = options
+        return formatter
+    }
+
     private static func date(_ moment: Moment, allDay: Bool, calendar: Calendar, zone: String?) -> Date? {
         if allDay {
             guard let value = moment.date, value.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil else { return nil }
@@ -167,11 +180,7 @@ struct GoogleEventPayload: Decodable {
             return date
         }
         guard let value = moment.dateTime else { return nil }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: value) { return date }
-        formatter.formatOptions = [.withInternetDateTime]
-        if let date = formatter.date(from: value) { return date }
+        if let date = wholeSeconds.date(from: value) ?? fractionalSeconds.date(from: value) { return date }
         // Google permits a dateTime without an offset when timeZone is supplied.
         guard let name = moment.timeZone ?? zone, let timeZone = TimeZone(identifier: name) else { return nil }
         let local = DateFormatter(); local.locale = Locale(identifier: "en_US_POSIX"); local.calendar = Calendar(identifier: .gregorian)

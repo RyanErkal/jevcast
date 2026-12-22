@@ -57,13 +57,14 @@ enum MailStyle {
     }
 
     /// Marks each place the search words occur, so a result shows why it matched.
-    static func highlighted(_ text: String, words: String) -> AttributedString {
+    /// On the solid selection colour the text stays white and the mark is a light one.
+    static func highlighted(_ text: String, words: String, onSelection: Bool = false) -> AttributedString {
         var result = AttributedString(text)
         for word in words.split(whereSeparator: \.isWhitespace) where word.count >= 2 {
             var from = result.startIndex
             while from < result.endIndex, let range = result[from...].range(of: String(word), options: [.caseInsensitive, .diacriticInsensitive]) {
-                result[range].backgroundColor = Color.yellow.opacity(0.32)
-                result[range].foregroundColor = .primary
+                result[range].backgroundColor = onSelection ? MailListWash.focusedText.opacity(0.25) : Color.yellow.opacity(0.32)
+                result[range].foregroundColor = onSelection ? MailListWash.focusedText : .primary
                 from = range.upperBound
             }
         }
@@ -101,15 +102,19 @@ struct MailAvatar: View {
 
 /// An icon button in Mail's toolbars: it lights up under the pointer, so it reads as a button.
 struct MailIconButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { Lit(configuration: configuration) }
+    /// In a rounded group of the top row: a fixed target with rounded ends.
+    var inBar = false
+    func makeBody(configuration: Configuration) -> some View { Lit(configuration: configuration, inBar: inBar) }
     private struct Lit: View {
         let configuration: Configuration
+        let inBar: Bool
         @State private var hovering = false
         @Environment(\.isEnabled) private var enabled
         var body: some View {
             configuration.label
-                .padding(.horizontal, 5).padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .padding(.horizontal, 5).padding(.vertical, inBar ? 0 : 4)
+                .frame(minWidth: inBar ? 32 : nil, minHeight: inBar ? 28 : nil)
+                .background(RoundedRectangle(cornerRadius: inBar ? 14 : 6, style: .continuous)
                     .fill(Color.primary.opacity(configuration.isPressed ? 0.14 : hovering && enabled ? 0.08 : 0)))
                 .opacity(enabled ? 1 : 0.4)
                 .contentShape(Rectangle())

@@ -2,8 +2,13 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.27.0] - 2026-12-22
 
+- Mail has one row of controls instead of two. The Mail and Calendar switch, the mailbox's name and tools, the message's actions and search share it, so more of the panel is mail.
+- Mail and Calendar open larger: about 85% of the screen, up to 1800 by 1200 points. Each keeps the size you drag it to. They still float over your work and close when you click outside.
+- Swipe a message left with two fingers to archive or delete it, or right to mark it read or unread. A long swipe left deletes. In Trash, where a delete can be for good, only a click on the button deletes.
+- The mailbox sidebar uses the macOS sidebar material, and the message on screen has the system's solid selection colour in the list.
+- Check for New Mail moved to the ⋯ menu above the list.
 - Mail keeps retrying when a server is busy, down or limiting sign-ins. Before, one temporary refusal stopped the account until you entered its password again. A refused password still stops sync.
 
 ## [1.26.3] - 2026-12-14

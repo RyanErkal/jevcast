@@ -58,16 +58,20 @@ extension MailRowAction {
     }
 }
 
-/// The list's selection colours. The table's own grey wash is off, so each selected row has
-/// exactly one highlight: this one. The other rows of a selection also have a thin accent
-/// outline, about 3.4:1 against the list in either appearance, so they show clearly.
+/// The list's selection colours. The table's own highlight is off, so each selected row has
+/// exactly one: this one. The message on screen has the system's solid selection colour with its
+/// white text. The other rows of a selection have an accent wash and a thin accent outline, about
+/// 3.4:1 against the list in either appearance, so they show clearly.
 enum MailListWash {
-    /// The accent's strength behind the message on screen and behind the other selected rows.
-    static let focusedOpacity = 0.26
+    /// The accent's strength behind the other selected rows.
     static let memberOpacity = 0.16
-    /// Text that is quiet on an unselected row, on a selected one: 5.5:1 or more on the light
-    /// washes and 5:1 or more on the dark ones (see `MailListContrastTests`).
+    /// Text that is quiet on an unselected row, on one of the other selected rows: 5:1 or more
+    /// (see `MailListContrastTests`).
     static let selectedTextOpacity = 0.75
+    /// The same text on the solid selection colour: 4.5:1 or more on the system blue.
+    static let focusedTextOpacity = 0.9
+    /// The system's text colour on its selection colour.
+    static let focusedText = Color(nsColor: .alternateSelectedControlTextColor)
 
     /// The label colour's strength for a row's quieter lines on an unselected row. The label
     /// colour is about 85% black or white, so these give 4.5:1 or more on the list in light and
@@ -80,7 +84,7 @@ enum MailListWash {
     static func color(_ highlight: MailRowHighlight) -> Color {
         switch highlight {
         case .none: return .clear
-        case .focused: return Color.accentColor.opacity(focusedOpacity)
+        case .focused: return Color(nsColor: .selectedContentBackgroundColor)
         case .member: return Color.accentColor.opacity(memberOpacity)
         }
     }
@@ -88,12 +92,21 @@ enum MailListWash {
     /// The style of a row's secondary text, such as the date and the preview. `quiet` is the
     /// unselected row's own style; a selected row uses one that reads on its wash.
     static func text(_ highlight: MailRowHighlight, quiet: HierarchicalShapeStyle) -> AnyShapeStyle {
-        highlight == .none ? AnyShapeStyle(quiet) : AnyShapeStyle(Color.primary.opacity(selectedTextOpacity))
+        switch highlight {
+        case .none: return AnyShapeStyle(quiet)
+        case .member: return AnyShapeStyle(Color.primary.opacity(selectedTextOpacity))
+        case .focused: return AnyShapeStyle(focusedText.opacity(focusedTextOpacity))
+        }
     }
 
     /// The style of a quieter line drawn at `opacity` of the label colour on an unselected row.
     static func text(_ highlight: MailRowHighlight, opacity: Double) -> AnyShapeStyle {
-        highlight == .none ? AnyShapeStyle(Color.primary.opacity(opacity)) : AnyShapeStyle(Color.primary.opacity(selectedTextOpacity))
+        highlight == .none ? AnyShapeStyle(Color.primary.opacity(opacity)) : text(highlight, quiet: .secondary)
+    }
+
+    /// The style of a row's main text.
+    static func strong(_ highlight: MailRowHighlight) -> AnyShapeStyle {
+        highlight == .focused ? AnyShapeStyle(focusedText) : AnyShapeStyle(.primary)
     }
 
     /// The rounded wash behind a selected row, inset from the column's edges like the sidebar's.
@@ -123,7 +136,7 @@ struct MailRowHoverBar: View {
                 .accessibilityLabel(action.hoverTitle(unread: unread))
             }
         }
-        .buttonStyle(MailIconButtonStyle()).font(.system(size: 12))
+        .buttonStyle(MailIconButtonStyle()).font(.system(size: 12)).foregroundStyle(MailListWash.strong(selection))
         .padding(.leading, 22)
         .background {
             ZStack {
@@ -133,6 +146,34 @@ struct MailRowHoverBar: View {
             .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.3)],
                                  startPoint: .leading, endPoint: .trailing))
         }
+    }
+}
+
+/// The row's pointer buttons as two-finger swipes: left for Archive and Delete, right for Read or
+/// Unread. A long swipe left deletes, as in Apple Mail. Where nothing can be archived, such as in
+/// Trash, a delete can be for good, so there it takes a click on the button.
+struct MailRowSwipe: ViewModifier {
+    let actions: [MailRowAction]
+    let unread: Bool
+    let act: (MailRowAction) -> Void
+
+    static func trailing(_ actions: [MailRowAction]) -> [MailRowAction] { [.delete, .archive].filter(actions.contains) }
+    static func fullSwipe(_ actions: [MailRowAction]) -> Bool { trailing(actions) == [.delete, .archive] }
+
+    func body(content: Content) -> some View {
+        content
+            .swipeActions(edge: .trailing, allowsFullSwipe: Self.fullSwipe(actions)) {
+                ForEach(Self.trailing(actions), id: \.self) { action in
+                    button(action, action.symbol).tint(action == .delete ? .red : .purple)
+                }
+            }
+            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                if actions.contains(.readToggle) { button(.readToggle, unread ? "envelope.open" : "envelope.badge").tint(.blue) }
+            }
+    }
+
+    private func button(_ action: MailRowAction, _ symbol: String) -> some View {
+        Button { act(action) } label: { Label(action.title(unread: unread), systemImage: symbol) }
     }
 }
 

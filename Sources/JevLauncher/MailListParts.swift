@@ -43,6 +43,9 @@ struct MailMessageList: View {
                         // One wash per selected row, drawn here; the table's own is off.
                         .listRowBackground(MailListWash.background(wash))
                         .listRowSeparator(.hidden)
+                        .modifier(MailRowSwipe(actions: meta.hoverActions(conversation.latest.summary), unread: !conversation.latest.summary.read) {
+                            model.runRowAction($0, on: [rowID], page: page)
+                        })
                         .tag(rowID).id(rowID)
                         // Not .onDrag: on a List row it takes the mouse click, so a click selects nothing.
                         .itemProvider { NSItemProvider(object: NSString(string: String(rowID))) }

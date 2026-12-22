@@ -4,7 +4,7 @@ import Foundation
 /// which takes the rest. Without a width you chose, the sidebar and list follow the panel's
 /// width and the reading setting. A width you drag to replaces that until you reset it. Every
 /// width is clamped, so the reader keeps at least `readerMinimum` points from the smallest panel
-/// (860) to the largest (1320).
+/// (860) up.
 public struct MailColumnLayout: Equatable, Sendable {
     /// Zero while the sidebar is hidden.
     public let sidebar: Double

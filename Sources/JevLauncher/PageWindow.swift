@@ -17,6 +17,8 @@ final class PageWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSToolb
     let palette = WorkspaceActions()
     private let switchPage: () -> Void
     private let settings: () -> Void
+    /// Mail draws the panel's controls in its own top row. Calendar has a toolbar above its header.
+    private let sharesTopRow: Bool
     let page: LauncherPage
     private(set) var opened = false
     private var mail: MailModel? { (page as? MailPage)?.mail }
@@ -28,9 +30,12 @@ final class PageWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSToolb
         self.settings = settings
         let page = make(field)
         self.page = page
-        let size = LauncherPanel.viewSize
-        window = WorkspacePanel(contentRect: NSRect(origin: .zero, size: size),
-                                styleMask: [.titled, .resizable, .nonactivatingPanel], backing: .buffered, defer: false)
+        sharesTopRow = page.id == .mail
+        let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let frame = Self.defaultFrame(in: visible)
+        window = WorkspacePanel(contentRect: frame,
+                                styleMask: sharesTopRow ? [.titled, .resizable, .nonactivatingPanel, .fullSizeContentView]
+                                    : [.titled, .resizable, .nonactivatingPanel], backing: .buffered, defer: false)
         super.init()
         window.level = .floating
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
@@ -42,8 +47,6 @@ final class PageWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSToolb
         window.tabbingMode = .disallowed
         window.title = page.id.title
         window.contentMinSize = NSSize(width: 860, height: 580)
-        window.center()
-        if UISnapshots.directory == nil { window.setFrameAutosaveName("Jevcast." + page.id.rawValue) }
         field.delegate = self
         field.onFocus = { [weak self] in
             self?.palette.close(restoreFocus: false)
@@ -62,20 +65,40 @@ final class PageWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSToolb
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
-        let toolbar = NSToolbar(identifier: "Jevcast." + page.id.rawValue)
-        toolbar.delegate = self
-        toolbar.displayMode = .iconOnly
-        toolbar.centeredItemIdentifiers = [Self.find]
-        window.toolbarStyle = .unified
-        window.toolbar = toolbar
+        if !sharesTopRow {
+            let toolbar = NSToolbar(identifier: "Jevcast." + page.id.rawValue)
+            toolbar.delegate = self
+            toolbar.displayMode = .iconOnly
+            toolbar.centeredItemIdentifiers = [Self.find]
+            window.toolbarStyle = .unified
+            window.toolbar = toolbar
+        }
         for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
             window.standardWindowButton(button)?.isHidden = true
         }
-        let host = WorkspaceHost(rootView: PageWindowContent(page: page, palette: palette))
+        let chrome = sharesTopRow ? WorkspaceChrome(current: page.id, field: field, search: search,
+            focusSearch: { [weak self] in self?.focusSearch() }, clearSearch: { [weak self] in self?.clearSearch() },
+            actions: { [weak self] in self?.toggleActions() },
+            settings: { [weak self] in self?.palette.close(); self?.settings() },
+            switchPage: { [weak self] in self?.palette.close(); self?.switchPage() }) : nil
+        let host = WorkspaceHost(rootView: PageWindowContent(page: page, palette: palette, chrome: chrome))
         host.sizingOptions = []
+        // The top row lies where the title bar would be.
+        if sharesTopRow { host.safeAreaRegions = [] }
         window.contentView = host
+        // Set after the toolbar, so the whole panel has this size. A size you drag to is kept, under
+        // a new name: the one kept by earlier builds was their smaller default.
+        window.setFrame(frame, display: false)
+        if UISnapshots.directory == nil { window.setFrameAutosaveName("Jevcast.panel." + page.id.rawValue) }
         window.initialFirstResponder = host
         window.delegate = self
+    }
+
+    /// Large enough to be the only mail and calendar app, with the desktop still showing around it.
+    static func defaultFrame(in visible: NSRect) -> NSRect {
+        let width = min(visible.width, max(860, min(1800, (visible.width * 0.85).rounded())))
+        let height = min(visible.height, max(620, min(1200, (visible.height * 0.88).rounded())))
+        return NSRect(x: (visible.midX - width / 2).rounded(), y: (visible.midY - height / 2).rounded(), width: width, height: height)
     }
 
     /// Exercise the production toolbar and focus setup without becoming key.
@@ -107,6 +130,8 @@ final class PageWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSToolb
                 page.filter(field.stringValue)
             }
             suspendedEdit = false
+            // The search field joins the window with the page's first layout, so ⌘F works at once.
+            if sharesTopRow { window.contentView?.layoutSubtreeIfNeeded() }
             if !page.isTyping { window.makeFirstResponder(window.contentView) }
         }
         return window
@@ -298,10 +323,15 @@ private final class WorkspaceHost: NSHostingView<PageWindowContent> {
 struct PageWindowContent: View {
     let page: LauncherPage
     @ObservedObject var palette: WorkspaceActions
+    var chrome: WorkspaceChrome?
     var body: some View {
-        page.content().frame(maxWidth: .infinity, maxHeight: .infinity)
+        content.frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityHidden(palette.visible)
             .overlay { if palette.visible { WorkspacePalette(model: palette) } }
             .transaction { if UISnapshots.directory != nil { $0.disablesAnimations = true } }
+    }
+
+    @ViewBuilder private var content: some View {
+        if let chrome { WorkspaceBarHost(chrome: chrome) { page.content() } } else { page.content() }
     }
 }

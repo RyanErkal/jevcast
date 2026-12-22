@@ -194,9 +194,9 @@ struct MailFilterButton: View {
 
     var body: some View {
         Button { showing.toggle() } label: {
-            Label("Filter", systemImage: model.filterIsActive ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+            Label("Filter", systemImage: "line.3.horizontal.decrease")
+                .foregroundStyle(model.filterIsActive ? Color.accentColor : .primary)
         }
-        .buttonStyle(.borderless)
         .popover(isPresented: $showing, arrowEdge: .bottom) { MailFilterEditor(model: model) }
         .help(model.filterIsActive ? "Edit mail filters (\(model.filter.activeCount) active)" : "Filter mail")
     }

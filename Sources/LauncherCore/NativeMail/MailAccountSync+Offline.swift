@@ -5,7 +5,7 @@ extension MailError {
     /// uncertain because the server may have applied it before the connection ended.
     var canQueueOffline: Bool {
         switch self {
-        case .serverClosed, .idleUnsupported: return true
+        case .serverClosed, .idleUnsupported, .signInUnavailable: return true
         case .commandFailed(_, let status, _): return status == .bad || status == .bye
         default: return false
         }

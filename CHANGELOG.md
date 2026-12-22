@@ -2,6 +2,10 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+- Mail keeps retrying when a server is busy, down or limiting sign-ins. Before, one temporary refusal stopped the account until you entered its password again. A refused password still stops sync.
+
 ## [1.26.3] - 2026-12-14
 
 - Voice search and dictation open the Mac’s built-in microphone directly, even when macOS uses another input. This avoids switching microphones during startup and leaves your system audio settings unchanged.

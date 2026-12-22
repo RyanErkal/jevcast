@@ -35,6 +35,8 @@ public actor IMAPClient {
     var transport: MailTransport?
     var framer = IMAPFramer()
     private var tagNumber = 0
+    /// The response code of the last refused command, such as UNAVAILABLE. Read by `authenticate`.
+    private var refusalCode: String?
     public private(set) var capabilities: Set<String> = []
     /// True once the server turned on UIDONLY (RFC 9586): commands then name messages only by UID,
     /// and a server such as Yahoo shows every message, not only the newest thousand.
@@ -164,7 +166,12 @@ public actor IMAPClient {
         return Set(code.values.compactMap { $0.text?.uppercased() })
     }
 
+    /// Codes (RFC 5530, and LIMIT from RFC 9051) that say the server had a problem or is busy, not
+    /// that the password or token is wrong. A refusal with any other code, or none, stops sync.
+    private static let temporaryRefusals: Set<String> = ["UNAVAILABLE", "INUSE", "LIMIT", "SERVERBUG"]
+
     private func authenticate() async throws -> Reply {
+        refusalCode = nil
         let username = settings.username
         do {
             switch try await credential() {
@@ -187,6 +194,8 @@ public actor IMAPClient {
                     return sent ? Data() : Data(payload.utf8)
                 }
             }
+        } catch MailError.commandFailed(_, .no, let text) where refusalCode.map(Self.temporaryRefusals.contains) == true {
+            throw MailError.signInUnavailable(text)
         } catch MailError.commandFailed {
             throw MailError.signInFailed("Check the sign-in details and the account's IMAP access.")
         }
@@ -224,6 +233,7 @@ public actor IMAPClient {
                     guard replyTag == tag else { continue }
                     if let list = Self.capabilities(from: status.code) { capabilities = list }
                     guard status.status == .ok else {
+                        refusalCode = status.code?.name.uppercased()
                         throw MailError.commandFailed(command: command.name, status: status.status, text: status.text)
                     }
                     return Reply(untagged: untagged, status: status)

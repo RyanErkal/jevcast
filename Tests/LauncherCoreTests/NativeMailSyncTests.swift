@@ -443,6 +443,24 @@ final class NativeMailSyncTests: XCTestCase {
         await sync.stop()
     }
 
+    func testBusyServerAtSignInKeepsTheAccountRetrying() async throws {
+        server.deliver(to: "INBOX", subject: "After the outage")
+        let sync = makeSync()
+        for refusal in ["[UNAVAILABLE] LOGIN Server error - Please try again later", "[LIMIT] Rate limit hit", "[INUSE] Busy", "[SERVERBUG] Oops"] {
+            server.signInRefusal = refusal
+            guard case .failed = await sync.pass(.everything) else { return XCTFail(refusal + " must stay retryable") }
+            guard case .failed(_, signIn: false) = await sync.state else { return XCTFail(refusal + " must not ask for a new password") }
+        }
+        server.signInRefusal = nil
+        await pass(sync, .everything)
+        guard case .ready = await sync.state else { return XCTFail("Sync must recover with the saved password") }
+        for refusal in ["[AUTHENTICATIONFAILED] Bad", "[EXPIRED] Old password", "Refused without a code"] {
+            server.signInRefusal = refusal
+            let refused = makeSync()
+            guard case .signIn = await refused.pass(.everything) else { return XCTFail(refusal + " must stop sync") }
+        }
+    }
+
     func testTemporaryCredentialFailureAllowsNextSyncPass() async throws {
         actor Credentials {
             var calls = 0

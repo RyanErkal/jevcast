@@ -231,9 +231,10 @@ struct MailPlacePicker: View {
                 }
             }
         } label: {
-            Text(model.placeTitle)
+            Text(model.placeTitle).lineLimit(1).truncationMode(.tail)
         }
-        .menuStyle(.borderlessButton).fixedSize()
+        // A long name gives way to the controls beside it.
+        .menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true)
         .help("Choose a mailbox")
     }
 

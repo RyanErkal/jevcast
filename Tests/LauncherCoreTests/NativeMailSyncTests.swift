@@ -461,6 +461,53 @@ final class NativeMailSyncTests: XCTestCase {
         }
     }
 
+    func testABusySignInIsTriedFarLessOften() {
+        XCTAssertEqual((1...6).map { MailAccountSync.retryDelay(failures: $0, signInBusy: true) }, [300, 600, 1200, 2400, 3600, 3600])
+        XCTAssertEqual((1...7).map { MailAccountSync.retryDelay(failures: $0, signInBusy: false) }, [20, 40, 80, 160, 320, 600, 600])
+    }
+
+    /// Each retry signs in once: IDLE waits until the sync connection is in.
+    func testARetryAgainstABusyServerSignsInOnce() async throws {
+        server.deliver(to: "INBOX", subject: "One")
+        let sync = makeSync()
+        await pass(sync, .everything)
+        await sync.stop()
+        server.signInRefusal = "[LIMIT] Rate limit hit"
+        await sync.syncClient.drop(); await sync.idleClient.drop()
+        guard case .failed = await sync.pass(.everything) else { return XCTFail("The server refuses for now") }
+        // The first refused pass may already have started IDLE beside it.
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let before = server.commands("AUTHENTICATE") + server.commands("LOGIN")
+        guard case .failed = await sync.pass(.everything) else { return XCTFail("The server refuses for now") }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(server.commands("AUTHENTICATE") + server.commands("LOGIN"), before + 1)
+        await sync.stop()
+    }
+
+    /// The server is too busy to sign in, so the move was never sent: it waits and then runs.
+    func testAMoveAgainstABusySignInWaitsAndThenRuns() async throws {
+        server.deliver(to: "INBOX", subject: "Move me", messageID: "<move@example.com>")
+        let sync = makeSync()
+        await pass(sync, .everything)
+        let boxes = await sync.mailboxes
+        let inbox = try XCTUnwrap(boxes.first { $0.name == "INBOX" }), archive = try XCTUnwrap(boxes.first { $0.name == "Archive" })
+        _ = try await store.enqueueOfflineAction(MailOfflineAction(accountID: account.id, kind: .archive, mailboxName: inbox.name,
+            uidValidity: try XCTUnwrap(inbox.uidValidity), uid: 1, messageID: "<move@example.com>", destinationMailboxName: archive.name))
+        server.signInRefusal = "[LIMIT] Rate limit hit"
+        await sync.actionClient.drop()
+        await sync.replayOfflineActions()
+        var queued = try await store.offlineActions(accountID: account.id)
+        XCTAssertEqual(queued.map(\.state), [.pending], "Not a move to review: nothing was sent")
+        XCTAssertEqual(server.mailbox("INBOX")?.messages.count, 1)
+        server.signInRefusal = nil
+        await sync.replayOfflineActions()
+        queued = try await store.offlineActions(accountID: account.id)
+        XCTAssertTrue(queued.isEmpty)
+        XCTAssertEqual(server.mailbox("INBOX")?.messages.count, 0)
+        XCTAssertEqual(server.mailbox("Archive")?.messages.count, 1)
+        await sync.stop()
+    }
+
     func testTemporaryCredentialFailureAllowsNextSyncPass() async throws {
         actor Credentials {
             var calls = 0

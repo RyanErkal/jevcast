@@ -83,7 +83,7 @@ struct WorkspaceSearch: View {
     var body: some View {
         HStack(spacing: 7) {
             Image(systemName: "magnifyingglass").font(.system(size: 13, weight: .medium))
-                .foregroundStyle(state.active ? Color.accentColor : .secondary)
+                .foregroundStyle(state.active || (closed && state.filled) ? Color.accentColor : .secondary)
                 .accessibilityHidden(true)
             // The field stays in the window while closed, so ⌘F can always focus it.
             SearchEditor(field: field).frame(height: 17).frame(maxWidth: closed ? 0 : .infinity).opacity(closed ? 0 : 1)
@@ -93,7 +93,7 @@ struct WorkspaceSearch: View {
                             .padding(.leading, 2).allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
-            if state.filled {
+            if state.filled && !closed {
                 Button(action: clear) {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                 }.buttonStyle(.plain).accessibilityLabel("Clear search").help("Clear search (Esc)")
@@ -106,7 +106,7 @@ struct WorkspaceSearch: View {
         .overlay(shape.strokeBorder(state.active ? Color.accentColor : Color.primary.opacity(0.09)))
         .contentShape(Rectangle())
         .onTapGesture { if !state.active { focus() } }
-        .help("Search (⌘F)")
+        .help(closed && state.filled ? "Searching for “\(field.stringValue)” (⌘F)" : "Search (⌘F)")
         .accessibilityElement(children: .contain)
         .accessibilityAction { if !state.active { focus() } }
     }

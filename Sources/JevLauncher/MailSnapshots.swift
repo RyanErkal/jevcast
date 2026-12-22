@@ -40,6 +40,7 @@ enum MailSnapshots {
             panel("mail-workspace-drafts-compact", statusPage(workspace(drafts: true)), width: 980),
             panel("mail-workspace-drafts-smallest", statusPage(workspace(drafts: true)), width: 860),
             panel("mail-workspace-sidebar-hidden", sidebarHidden(), width: 980),
+            panel("mail-workspace-sidebar-hidden-smallest", sidebarHidden(), width: 860),
             panel("mail-workspace-drafts", statusPage(workspace(drafts: true))),
             panel("mail-workspace-search", MailPage(mail: workspace(search: true))),
             panel("mail-workspace-search-light", MailPage(mail: workspace(search: true)), width: 980),

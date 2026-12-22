@@ -29,6 +29,10 @@ public actor MailAccountSync {
     let signal = MailSyncSignal()
     private var loop: Task<Void, Never>?
     private var idler: Task<Void, Never>?
+    /// The last pass ended because the server could not check the sign-in.
+    private var signInBusy = false
+    /// IDLE stays closed until then after its own sign-in met a busy server.
+    private var idleAfter = Date.distantPast
     var replayingOfflineActions = false
     var mailboxes: [NativeMailStore.Mailbox] = []
     private var listedAt: Date?
@@ -103,6 +107,12 @@ public actor MailAccountSync {
 
     enum PassOutcome { case done(more: Bool), signIn, failed, cancelled }
 
+    /// Seconds until the next try. A server that limits or cannot check sign-ins gets far fewer, so
+    /// the retries themselves never lock the account.
+    static func retryDelay(failures: Int, signInBusy: Bool) -> TimeInterval {
+        signInBusy ? min(3600, 300 * pow(2, Double(min(max(failures, 1), 5) - 1))) : min(600, 10 * pow(2, Double(min(failures, 6))))
+    }
+
     private func run() async {
         var request = MailSyncRequest.everything
         var failures = 0
@@ -123,7 +133,7 @@ public actor MailAccountSync {
                 return
             case .failed:
                 failures += 1
-                request = await signal.wait(timeout: min(600, 10 * pow(2, Double(min(failures, 6))))) ?? .everything
+                request = await signal.wait(timeout: Self.retryDelay(failures: failures, signInBusy: signInBusy)) ?? .everything
             case .cancelled:
                 guard !Task.isCancelled else { return }
                 // A cancelled transport (for example, a network change) is not a stopped sync.
@@ -155,6 +165,7 @@ public actor MailAccountSync {
                 await announce()
             }
             if visible { await refreshServerCounts() }
+            if signInBusy { signInBusy = false; startIdleIfNeeded() }
             let more = try await prefetchBodies()
             let offlineMore = try await runOfflineWork()
             await replayOfflineActions()
@@ -170,10 +181,12 @@ public actor MailAccountSync {
             return .done(more: true)
         } catch let error as MailError {
             if case .signInFailed = error { setState(.failed(error.localizedDescription, signIn: true)); return .signIn }
+            if case .signInUnavailable = error { signInBusy = true } else { signInBusy = false }
             setState(.failed(error.localizedDescription, signIn: false))
             return .failed
         } catch {
             if Task.isCancelled { return .cancelled }
+            signInBusy = false
             setState(.failed(error.localizedDescription, signIn: false))
             return .failed
         }
@@ -496,7 +509,8 @@ public actor MailAccountSync {
     // MARK: IDLE
 
     private func startIdleIfNeeded() {
-        guard idler == nil, mailboxes.contains(where: { $0.role == .inbox }) else { return }
+        // While sign-ins are limited, one connection asks. It starts IDLE once it is in.
+        guard idler == nil, !signInBusy, Date() >= idleAfter, mailboxes.contains(where: { $0.role == .inbox }) else { return }
         idler = Task { await self.idleLoop() }
     }
 
@@ -516,6 +530,11 @@ public actor MailAccountSync {
                 try? await Task.sleep(nanoseconds: UInt64(policy.poll * 1_000_000_000))
                 await signal.post(.inboxOnly)
             } catch MailError.signInFailed {
+                return
+            } catch MailError.signInUnavailable {
+                // The sync connection still checks for mail. A later pass starts IDLE again.
+                idler = nil
+                idleAfter = Date().addingTimeInterval(Self.retryDelay(failures: 1, signInBusy: true))
                 return
             } catch {
                 if Task.isCancelled { return }

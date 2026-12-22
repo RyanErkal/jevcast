@@ -86,7 +86,9 @@ struct WorkspaceBarHost<Content: View>: View {
         GeometryReader { geometry in
             let room = self.room ?? geometry.size.width
             let wide = room >= WorkspaceBar.wideRoom
-            let searching = search.active || search.filled
+            // After Return the field folds into its button, tinted while a search filters the list,
+            // so the page's own controls are back for the results.
+            let searching = search.active
             // A stack keeps its place with an empty page too, so the controls are always there.
             ZStack { content }
                 .environment(\.workspaceBarInsets, WorkspaceBar.insets(room: room, searching: searching))

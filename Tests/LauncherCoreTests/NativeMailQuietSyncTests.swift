@@ -147,8 +147,7 @@ final class NativeMailQuietSyncTests: XCTestCase {
         let (engine, row) = try await engine()
         let store = self.store!
         // The action connection signs in and selects the inbox first.
-        let inbox = try await store.mailbox(account: account.id, name: "INBOX")
-        _ = try await engine.contents(of: try XCTUnwrap(inbox).rowID)
+        try await engine.setFlagged(row, true)
         let connections = server.connections, fetches = server.commands("UID FETCH")
         server.holdNextFetchResponse()
         let opening = Task { try await engine.fetchBody(row) }

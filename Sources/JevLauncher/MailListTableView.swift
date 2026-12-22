@@ -67,7 +67,8 @@ struct MailListState: Equatable {
         bodySearch = model.bodySearch
         canSearchServer = model.canSearchServer
         showsServerSearch = model.canSearchServer || model.serverSearch != .available
-        hasSavedDrafts = !model.savedDrafts.isEmpty
+        // Only an empty Drafts says so, so opening or closing a draft leaves other lists alone.
+        hasSavedDrafts = model.place == .drafts && model.messages.isEmpty && !model.savedDrafts.isEmpty
     }
 
     /// `meta.key` holds the grouping's revision, so the conversations are not compared one by one.

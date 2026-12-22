@@ -88,6 +88,11 @@ public actor NativeMailEngine {
 
     /// Wakes the existing retry loop without replacing connections or other accounts.
     public func syncAccount(_ id: String) async {
+        await syncs[id]?.request(.everything)
+    }
+
+    /// The user's Retry Sync: also ends the wait for a server that limits sign-ins.
+    public func retryAccount(_ id: String) async {
         await syncs[id]?.retryNow()
     }
 

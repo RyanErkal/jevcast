@@ -450,7 +450,7 @@ final class NativeMailCenter: ObservableObject {
         guard !MailIOPolicy.isOffline, Self.isActive, let engine = Self.activeEngine,
               accounts.contains(where: { $0.id == id }) else { return }
         if case .failed(_, signIn: true) = states[id] { return }
-        Task { await engine.syncAccount(id) }
+        Task { await engine.retryAccount(id) }
     }
 
     private func requireAccount(_ account: NativeMailAccount) throws {

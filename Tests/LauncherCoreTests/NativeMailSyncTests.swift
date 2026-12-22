@@ -486,6 +486,14 @@ final class NativeMailSyncTests: XCTestCase {
         await sync.retryNow()
         _ = await early
         XCTAssertLessThan(Date().timeIntervalSince(asked), 10, "Retry Sync does not wait")
+
+        await sync.retryNow()
+        let pressedBefore = Date()
+        _ = await sync.waitForSignIn(30)
+        XCTAssertLessThan(Date().timeIntervalSince(pressedBefore), 10, "A press during the pass before counts")
+        let next = Date()
+        _ = await sync.waitForSignIn(0.3)
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(next), 0.3, "One press gives one try")
     }
 
     /// Each retry signs in once: IDLE waits until the sync connection is in.

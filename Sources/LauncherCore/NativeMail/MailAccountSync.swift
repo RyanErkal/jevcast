@@ -125,7 +125,8 @@ public actor MailAccountSync {
     func waitForSignIn(_ delay: TimeInterval) async -> MailSyncRequest {
         let end = Date().addingTimeInterval(delay)
         var request = MailSyncRequest.everything
-        retriesNow = false
+        // A press while the last pass still ran counts too, for one more try.
+        defer { retriesNow = false }
         while !Task.isCancelled, !retriesNow, end > Date() {
             if let more = await signal.wait(timeout: end.timeIntervalSinceNow) { request.merge(more) }
         }
@@ -141,6 +142,7 @@ public actor MailAccountSync {
             switch await pass(request) {
             case .done(let more):
                 failures = 0
+                retriesNow = false
                 if request.all { nextFullCheck = Date().addingTimeInterval(policy.periodic) }
                 // Read-ahead bodies come in short steps; new mail from IDLE still comes first.
                 // Frequent Inbox checks must not postpone checking other folders indefinitely.

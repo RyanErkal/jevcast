@@ -33,6 +33,7 @@ public actor MailAccountSync {
     private var signInBusy = false
     /// IDLE stays closed until then after its own sign-in met a busy server.
     private var idleAfter = Date.distantPast
+    private var retriesNow = false
     var replayingOfflineActions = false
     var mailboxes: [NativeMailStore.Mailbox] = []
     private var listedAt: Date?
@@ -79,6 +80,12 @@ public actor MailAccountSync {
 
     public func request(_ request: MailSyncRequest) async { await signal.post(request) }
 
+    /// Checks everything now, also while waiting for a server that limits sign-ins: you asked.
+    public func retryNow() async {
+        retriesNow = true
+        await signal.post(.everything)
+    }
+
     /// After sleep or a network change: new connections, a new IDLE, and a full check now.
     public func wake() async {
         guard loop != nil else { return }
@@ -113,6 +120,18 @@ public actor MailAccountSync {
         signInBusy ? min(3600, 300 * pow(2, Double(min(max(failures, 1), 5) - 1))) : min(600, 10 * pow(2, Double(min(failures, 6))))
     }
 
+    /// Waits the whole delay. What the list asks for meanwhile, such as when you open a folder,
+    /// joins the next pass instead of signing in again now. Only `retryNow` ends the wait early.
+    func waitForSignIn(_ delay: TimeInterval) async -> MailSyncRequest {
+        let end = Date().addingTimeInterval(delay)
+        var request = MailSyncRequest.everything
+        retriesNow = false
+        while !Task.isCancelled, !retriesNow, end > Date() {
+            if let more = await signal.wait(timeout: end.timeIntervalSinceNow) { request.merge(more) }
+        }
+        return request
+    }
+
     private func run() async {
         var request = MailSyncRequest.everything
         var failures = 0
@@ -133,7 +152,8 @@ public actor MailAccountSync {
                 return
             case .failed:
                 failures += 1
-                request = await signal.wait(timeout: Self.retryDelay(failures: failures, signInBusy: signInBusy)) ?? .everything
+                let delay = Self.retryDelay(failures: failures, signInBusy: signInBusy)
+                request = signInBusy ? await waitForSignIn(delay) : await signal.wait(timeout: delay) ?? .everything
             case .cancelled:
                 guard !Task.isCancelled else { return }
                 // A cancelled transport (for example, a network change) is not a stopped sync.

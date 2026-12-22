@@ -466,6 +466,28 @@ final class NativeMailSyncTests: XCTestCase {
         XCTAssertEqual((1...7).map { MailAccountSync.retryDelay(failures: $0, signInBusy: false) }, [20, 40, 80, 160, 320, 600, 600])
     }
 
+    /// Opening folders while a server limits sign-ins must not sign in again before the wait ends.
+    func testOpeningFoldersDoesNotCutTheSignInWaitShort() async throws {
+        let sync = makeSync()
+        let start = Date()
+        async let waited = sync.waitForSignIn(0.5)
+        for id in 1...3 as ClosedRange<Int64> {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            await sync.request(MailSyncRequest(mailboxes: [id]))
+        }
+        let request = await waited
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(start), 0.5)
+        XCTAssertTrue(request.all)
+        XCTAssertEqual(request.mailboxes, [1, 2, 3], "The folders you opened join the next pass")
+
+        let asked = Date()
+        async let early = sync.waitForSignIn(30)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        await sync.retryNow()
+        _ = await early
+        XCTAssertLessThan(Date().timeIntervalSince(asked), 10, "Retry Sync does not wait")
+    }
+
     /// Each retry signs in once: IDLE waits until the sync connection is in.
     func testARetryAgainstABusyServerSignsInOnce() async throws {
         server.deliver(to: "INBOX", subject: "One")

@@ -88,7 +88,7 @@ public actor NativeMailEngine {
 
     /// Wakes the existing retry loop without replacing connections or other accounts.
     public func syncAccount(_ id: String) async {
-        await syncs[id]?.request(.everything)
+        await syncs[id]?.retryNow()
     }
 
     /// Reads one older batch of a mailbox when its list reaches the end of what this Mac has.

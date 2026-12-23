@@ -317,6 +317,24 @@ final class MailListSafetyTests: XCTestCase {
         try await waitUntil { await MainActor.run { model.changeProgress.isEmpty } }
     }
 
+    func testAMessagePutBackWithItsOwnRowShowsAgainAtOnce() async throws {
+        let original = [Self.message(10), Self.message(11)]
+        let model = demo(original)
+        model.moveBackAction = { snapshot, _, _ in if snapshot.message.rowID == 11 { throw LauncherError("Not found") } }
+        model.delete(10); await model.waitForActions()
+        model.undoLastChange()
+        try await waitUntil { await MainActor.run { model.changeProgress.isEmpty && !model.bulkBusy && model.banner != nil } }
+        model.install(original)
+        XCTAssertTrue(model.messages.contains { $0.rowID == 10 }, "A move that was not sent yet leaves the row as it was")
+        // One that did not come back stays out of the list.
+        model.delete(11); await model.waitForActions()
+        model.banner = nil
+        model.undoLastChange()
+        try await waitUntil { await MainActor.run { model.changeProgress.isEmpty && !model.bulkBusy && model.banner != nil } }
+        model.install(original)
+        XCTAssertFalse(model.messages.contains { $0.rowID == 11 })
+    }
+
     // MARK: R7: an Undo you pressed is never dropped
 
     func testUndoPressedDuringASlowMoveWaitsForABulkActionThenRuns() async throws {

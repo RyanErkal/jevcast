@@ -1237,6 +1237,10 @@ final class MailModel: ObservableObject {
         }
     }
 
+    /// Lets rows that were put back show again. A message can keep its row, such as when its move had
+    /// not been sent yet.
+    func stopHiding(_ rows: [Int64]) { for row in rows { removing[row] = nil } }
+
     /// The mailbox Mail's scripts address for `message`. Bodies still load from the row's own mailbox.
     func actionBox(_ message: MailSummary) -> MailMailbox? {
         var viewing: Int64?

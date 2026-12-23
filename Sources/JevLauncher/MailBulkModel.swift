@@ -155,7 +155,9 @@ extension MailModel {
         let boxes = mailboxes
         bulkWork = Task { @MainActor [weak self] in
             guard let self else { return }
-            let failed = await self.undoBulkItems(result.operation, result.undoable.reversed(), boxes: boxes).count
+            let failures = await self.undoBulkItems(result.operation, result.undoable.reversed(), boxes: boxes)
+            let failed = failures.count
+            self.stopHiding(result.undoable.map(\.message.rowID).filter { failures[$0] == nil })
             let restored = result.undoable.count - failed
             self.bulkBusy = false
             if record == nil || self.bulkResult == result { self.bulkUndoAvailable = false }

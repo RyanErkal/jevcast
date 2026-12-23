@@ -183,9 +183,9 @@ final class NativeMailMoveTests: XCTestCase {
         XCTAssertTrue(failures.isEmpty)
         XCTAssertEqual(server.commands("UID MOVE"), 1)
         XCTAssertEqual(subjects("Archive").count, 30)
-        let back = await engine.moveBack((1...29).map { .init(messageID: "<m\($0)@example.com>", from: archive, to: inbox) }
-                                         + [.init(messageID: "<unknown@example.com>", from: archive, to: inbox)])
-        XCTAssertEqual(Array(back.keys), ["<unknown@example.com>"], "Only what is found by its exact ID moves back")
+        let back = await engine.moveBack((1...29).map { .init(row: Int64($0), messageID: "<m\($0)@example.com>", from: archive, to: inbox) }
+                                         + [.init(row: 99, messageID: "<unknown@example.com>", from: archive, to: inbox)])
+        XCTAssertEqual(Array(back.keys), [99], "Only what is found by its exact ID moves back")
         XCTAssertEqual(server.commands("UID MOVE"), 2)
         XCTAssertEqual(subjects("INBOX").count, 29)
         XCTAssertEqual(subjects("Archive"), ["Message 30"])
@@ -196,9 +196,20 @@ final class NativeMailMoveTests: XCTestCase {
         let inbox = try await box("INBOX").rowID, archive = try await box("Archive").rowID
         server.deliver(to: "Archive", subject: "A copy", messageID: "<m1@example.com>")
         _ = await engine.move(rows, to: archive)
-        let back = await engine.moveBack([.init(messageID: "<m1@example.com>", from: archive, to: inbox), .init(messageID: "<m2@example.com>", from: archive, to: inbox)])
-        XCTAssertEqual(Array(back.keys), ["<m1@example.com>"])
+        let back = await engine.moveBack([.init(row: 1, messageID: "<m1@example.com>", from: archive, to: inbox), .init(row: 2, messageID: "<m2@example.com>", from: archive, to: inbox)])
+        XCTAssertEqual(Array(back.keys), [1])
         XCTAssertEqual(subjects("INBOX"), ["Message 2"])
+    }
+
+    func testCopiesWithOneMessageIDReportTheirOwnResult() async throws {
+        let rows = try await start(1)
+        let inbox = try await box("INBOX").rowID, archive = try await box("Archive").rowID, trash = try await box("Trash").rowID
+        _ = await engine.move(rows, to: archive)
+        // The copy in Trash is gone; the one in Archive comes back.
+        let back = await engine.moveBack([.init(row: 1, messageID: "<m1@example.com>", from: archive, to: inbox),
+                                          .init(row: 2, messageID: "<m1@example.com>", from: trash, to: inbox)])
+        XCTAssertEqual(Array(back.keys), [2])
+        XCTAssertEqual(subjects("INBOX"), ["Message 1"])
     }
 
     func testDeletingSeveralGoesToTrashAndNeverRemovesForGood() async throws {

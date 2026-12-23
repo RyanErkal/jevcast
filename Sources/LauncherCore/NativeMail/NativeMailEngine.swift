@@ -320,31 +320,39 @@ public actor NativeMailEngine {
 
     /// Moves a message back after a move made here a moment ago. It is found by its exact Message-ID.
     public func moveBack(messageID: String, from currentRowID: Int64, to originalRowID: Int64) async throws {
-        if let error = await moveBack([MoveBack(messageID: messageID, from: currentRowID, to: originalRowID)])[messageID] { throw error }
+        if let error = await moveBack([MoveBack(row: 0, messageID: messageID, from: currentRowID, to: originalRowID)])[0] { throw error }
     }
 
     public struct MoveBack: Sendable {
-        let messageID: String, current: Int64, original: Int64
-        public init(messageID: String, from current: Int64, to original: Int64) { self.messageID = messageID; self.current = current; self.original = original }
+        let row: Int64, messageID: String, current: Int64, original: Int64
+        /// `row` is the row the message had before it moved. It names the message in the result, since
+        /// copies in two accounts share a Message-ID.
+        public init(row: Int64, messageID: String, from current: Int64, to original: Int64) {
+            self.row = row; self.messageID = messageID; self.current = current; self.original = original
+        }
     }
 
-    /// Moves several back together. Returns an error for each Message-ID that did not move.
-    public func moveBack(_ moves: [MoveBack]) async -> [String: Error] {
-        var failures: [String: Error] = [:]
+    /// Moves several back together. Returns an error for each `row` whose message did not move.
+    public func moveBack(_ moves: [MoveBack]) async -> [Int64: Error] {
+        var failures: [Int64: Error] = [:]
         for group in Dictionary(grouping: moves, by: { [$0.current, $0.original] }).values {
+            // What is left to do: a move taken off the queue is done, also when a later one fails.
+            var left = group
             do {
                 guard let current = try await store.mailbox(group[0].current), let original = try await store.mailbox(group[0].original),
                       current.account == original.account, let sync = syncs[current.account] else {
                     throw MailError.notFound("The mailbox is no longer in the account. Nothing was moved.")
                 }
-                var sent: [String] = []
                 for move in group {
                     // A move that still waits for the server is only taken off the queue.
-                    if try await store.cancelPendingMove(messageID: move.messageID, account: current.account, from: original.name, to: current.name) { continue }
-                    sent.append(move.messageID)
+                    if try await store.cancelPendingMove(messageID: move.messageID, account: current.account, from: original.name, to: current.name) {
+                        left.removeAll { $0.row == move.row }
+                    }
                 }
-                if !sent.isEmpty { failures.merge(try await sync.moveBack(messageIDs: sent, from: current, to: original)) { first, _ in first } }
-            } catch { for move in group { failures[move.messageID] = error } }
+                guard !left.isEmpty else { continue }
+                let refused = try await sync.moveBack(messageIDs: left.map(\.messageID), from: current, to: original)
+                for move in left { if let error = refused[move.messageID] { failures[move.row] = error } }
+            } catch { for move in left { failures[move.row] = error } }
         }
         changed()
         return failures

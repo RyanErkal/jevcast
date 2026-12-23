@@ -178,7 +178,7 @@ enum MailActions {
     }
     /// Moves messages back together after a move made here. See `moveBack` for one.
     static func moveBack(_ items: [(snapshot: MailBulkSnapshot, current: MailMailbox, original: MailMailbox)]) async -> [Int64: Error] {
-        var failures: [Int64: Error] = [:], moves: [NativeMailEngine.MoveBack] = [], rows: [String: [Int64]] = [:], engine: NativeMailEngine?
+        var failures: [Int64: Error] = [:], moves: [NativeMailEngine.MoveBack] = [], engine: NativeMailEngine?
         for item in items {
             let row = item.snapshot.message.rowID
             do {
@@ -188,10 +188,10 @@ enum MailActions {
                     continue
                 }
                 engine = found
-                moves.append(.init(messageID: id, from: item.current.rowID, to: item.original.rowID)); rows[id, default: []].append(row)
+                moves.append(.init(row: row, messageID: id, from: item.current.rowID, to: item.original.rowID))
             } catch { failures[row] = error }
         }
-        if let engine { for (id, error) in await engine.moveBack(moves) { for row in rows[id] ?? [] { failures[row] = error } } }
+        if let engine { failures.merge(await engine.moveBack(moves)) { first, _ in first } }
         return failures
     }
 

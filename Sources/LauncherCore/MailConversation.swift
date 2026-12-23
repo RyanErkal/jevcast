@@ -153,12 +153,29 @@ public enum MailConversationGrouping {
             }
         }
 
+        /// Joins each reply in a provider's thread to the messages it names, and returns the replies
+        /// the thread ID must still place. When two separate messages each have replies, the thread
+        /// ID cannot say which one a reply without a loaded original belongs to, so it joins neither.
+        func looseReplies(_ thread: [Int]) -> [Int] {
+            var named: [String: Int] = [:]
+            for index in thread {
+                let header = messages[index].header
+                for id in header.relatedIDs + [header.messageID].compactMap({ $0 }) {
+                    if let other = named[id] { join(other, index) } else { named[id] = index }
+                }
+            }
+            let originals = Set(thread.filter { messages[$0].header.standsAlone }.map(find))
+            let replies = thread.filter { !messages[$0].header.standsAlone }
+            let answered = Set(replies.map(find)).intersection(originals)
+            return answered.count > 1 ? replies.filter { !answered.contains(find($0)) } : replies
+        }
+
         // Provider IDs and duplicate Message-IDs are exact identities. Reference edges are
         // considered below, after these components establish their provider identities.
         for thread in provider.values {
             // While one message's reply headers are unknown, it could be the reply that names another.
             let known = thread.allSatisfy { messages[$0].header.repliesKnown }
-            let indices = known ? thread.filter { !messages[$0].header.standsAlone } : thread
+            let indices = known ? looseReplies(thread) : thread
             guard let first = indices.first else { continue }
             for index in indices.dropFirst() { _ = join(first, index) }
         }
@@ -206,10 +223,10 @@ public enum MailConversationGrouping {
             let threads = Set(group.compactMap { $0.header.providerThreadID })
             let value: String
             if let thread = threads.sorted().first {
-                // A thread's replies are one group, so they have its ID. A message of that thread
-                // that no reply names is a row of its own and needs its own ID.
-                let alone = group.allSatisfy { $0.header.standsAlone || $0.header.providerThreadID == nil }
-                value = "provider:" + String(thread) + (alone ? ":" + String(group.map(\.summary.rowID).min() ?? 0) : "")
+                // One thread can hold several groups. At most one has no original message, so it has
+                // the thread's ID. The others add their original's row.
+                let original = group.filter(\.header.standsAlone).map(\.summary.rowID).min()
+                value = "provider:" + String(thread) + (original.map { ":" + String($0) } ?? "")
             } else {
                 let references = group.flatMap { $0.header.relatedIDs }.sorted()
                 let messageIDs = group.compactMap { $0.header.messageID }.sorted()

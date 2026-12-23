@@ -73,6 +73,26 @@ final class MailOrganizationTests: XCTestCase {
         XCTAssertEqual(MailConversationGrouping.group(unread).map(\.messages.count), [3])
     }
 
+    func testTwoAnsweredMessagesInOneProviderThreadStaySeparate() {
+        func message(_ id: Int64, _ name: String, replyTo: [String] = []) -> MailConversationMessage {
+            MailConversationMessage(summary: summary(id), accountID: "a",
+                                    header: .init(providerThreadID: 7, messageID: "<\(name)@a>", references: replyTo.map { "<\($0)@a>" }, repliesKnown: true))
+        }
+        let exchanges = [message(1, "one"), message(2, "two"), message(3, "reply-one", replyTo: ["one"]), message(4, "reply-two", replyTo: ["two"]),
+                         message(5, "again-one", replyTo: ["one", "reply-one"])]
+        // Deleting a row deletes its messages, so each exchange must hold only its own, in any order.
+        for order in [exchanges, exchanges.reversed()] {
+            let groups = MailConversationGrouping.group(order)
+            XCTAssertEqual(groups.map { Set($0.messages.map(\.summary.rowID)) }, [[5, 3, 1], [4, 2]])
+            XCTAssertEqual(Set(groups.map(\.id)).count, 2)
+        }
+        // Replies whose original is not here could belong to either, so they join neither.
+        let lost = [message(6, "lost", replyTo: ["gone"]), message(7, "lost-too", replyTo: ["also-gone"])]
+        let groups = MailConversationGrouping.group(exchanges + lost)
+        XCTAssertEqual(groups.map { Set($0.messages.map(\.summary.rowID)) }, [[7, 6], [5, 3, 1], [4, 2]])
+        XCTAssertEqual(Set(groups.map(\.id)).count, 3)
+    }
+
     func testTheIndexSaysWhetherAMessageIsAReply() throws {
         var rows = (1...3).map { id in
             MailSummary(rowID: Int64(id), mailbox: 1, subject: "Someone signed up", senderName: "", senderAddress: "app@example.com", snippet: "",

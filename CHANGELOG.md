@@ -2,6 +2,10 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+- The Mail list shows only your messages. The Today, Yesterday and month headings between them are gone; each row still shows its date.
+
 ## [1.27.0] - 2026-12-22
 
 - Mail has one row of controls instead of two. The Mail and Calendar switch, the mailbox's name and tools, the message's actions and search share it, so more of the panel is mail.

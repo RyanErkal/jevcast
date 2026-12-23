@@ -177,19 +177,6 @@ struct MailRowSwipe: ViewModifier {
     }
 }
 
-/// A quiet date label above a run of rows: Today, Yesterday, This Week, a month, or a year.
-/// It is a row of its own that cannot be selected, and it does not stick to the top.
-struct MailDateSectionLabel: View {
-    let section: MailDateSection
-    var body: some View {
-        Text(section.title())
-            .font(.system(size: MailStyle.meta, weight: .semibold)).foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 8).padding(.leading, 15)
-            .accessibilityAddTraits(.isHeader)
-    }
-}
-
 /// A snapshot run shows one row's buttons as if the pointer were on it.
 private struct MailRowHoverPreviewKey: EnvironmentKey {
     static let defaultValue: Int64? = nil

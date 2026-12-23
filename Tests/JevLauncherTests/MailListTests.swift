@@ -3,7 +3,7 @@ import LauncherCore
 @testable import JevLauncher
 
 /// The list column on invented demo mail: what its menus and buttons act on, Escape with several
-/// rows, account names, and date labels. Deletes go to a recording fake; nothing reaches Mail.
+/// rows and account names. Deletes go to a recording fake; nothing reaches Mail.
 @MainActor
 final class MailListTests: XCTestCase {
     private var deleted: [Int64] = []
@@ -107,17 +107,7 @@ final class MailListTests: XCTestCase {
         XCTAssertTrue(both.accountTitles(for: groups).isEmpty)
     }
 
-    func testDateLabelsShowInLongListsButNotInOutbox() {
-        let model = demo(count: 9)
-        let groups = model.conversationGroups
-        let now = groups[0].latest.summary.date
-        XCTAssertEqual(MailMessageList.sections(groups, place: .inbox, now: now)[groups[0].id], .today)
-        XCTAssertTrue(MailMessageList.sections(groups, place: .outbox, now: now).isEmpty)
-        XCTAssertTrue(MailMessageList.sections(Array(groups.prefix(5)), place: .inbox, now: now).isEmpty)
-    }
-
-    func testKeysAndSelectAllStepOverDateLabels() {
-        // Labels are not conversations, so ↓ and Select All see only rows.
+    func testKeysAndSelectAllMoveThroughEveryRow() {
         let model = demo(count: 9)
         model.select(1, byUser: true)
         model.moveSelection(1)
@@ -156,7 +146,6 @@ final class MailListTests: XCTestCase {
         let first = model.listMetadata
         let builds = model.listMetadataBuilds
         XCTAssertEqual(first.accountTitles.count, 2)
-        XCTAssertFalse(first.sections.isEmpty)
         XCTAssertTrue(first.hoverActions(model.conversationGroups[0].latest.summary).contains(.delete))
         // A redraw, a selection, or typing in a draft does not work it out again.
         _ = model.listMetadata
@@ -165,11 +154,11 @@ final class MailListTests: XCTestCase {
         model.draft?.body = "Typing"
         _ = model.listMetadata
         XCTAssertEqual(model.listMetadataBuilds, builds, "Nothing the list reads changed")
-        // New rows: the labels, account names, and buttons follow them.
+        // New rows: the account names and buttons follow them.
         model.messages = Array(model.messages.prefix(3))
         let fewer = model.listMetadata
         XCTAssertEqual(model.listMetadataBuilds, builds + 1)
-        XCTAssertTrue(fewer.sections.isEmpty, "A short list has no date labels")
+        XCTAssertEqual(fewer.key.revision, model.conversationRevision)
         // A VIP sender marks its rows.
         model.vipAddresses = ["ada@example.com"]
         XCTAssertEqual(model.listMetadata.vip.count, 3)

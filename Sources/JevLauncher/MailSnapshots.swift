@@ -333,8 +333,7 @@ enum MailSnapshots {
         return model
     }
 
-    /// Twelve invented conversations of two accounts, from today back to last year, so the list
-    /// shows its date labels across accounts.
+    /// Twelve invented conversations of two accounts, from today back to last year.
     static func longList() -> MailModel {
         let model = workspace()
         let calendar = Calendar.current

@@ -3,8 +3,7 @@ import SwiftUI
 import LauncherCore
 
 /// The message list in the panel. Rows keep their message IDs, and the next page loads when a
-/// row near the end appears. Date labels sit between rows; they are rows of their own that cannot
-/// be selected, so the keys, Select All, and paging step over them.
+/// row near the end appears.
 struct MailMessageList: View {
     @ObservedObject var model: MailModel
     /// The panel, for Snooze and its account checks. Nil in tests of the list alone.
@@ -20,7 +19,7 @@ struct MailMessageList: View {
 
     var body: some View {
         let groups = model.conversationGroups
-        // Date labels, account names, VIP marks, and row buttons, worked out once per change of the rows.
+        // Account names, VIP marks, and row buttons, worked out once per change of the rows.
         let meta = model.listMetadata
         let highlight = model.search.trimmingCharacters(in: .whitespaces)
         let selected = model.selectedConversationRowIDs
@@ -30,9 +29,6 @@ struct MailMessageList: View {
                 ForEach(groups) { conversation in
                     let rowID = conversation.latest.summary.rowID
                     let wash: MailRowHighlight = rowID == focused ? .focused : selected.contains(rowID) ? .member : .none
-                    if let section = meta.sections[conversation.id] {
-                        MailDateSectionLabel(section: section).selectionDisabled().listRowSeparator(.hidden)
-                    }
                     MailConversationSummaryRow(conversation: conversation, isVIP: meta.vip.contains(rowID),
                         accountTitle: meta.accountTitles[conversation.accountID], highlight: highlight,
                         selection: wash, compact: compact, hoverActions: meta.hoverActions(conversation.latest.summary),
@@ -107,15 +103,6 @@ struct MailMessageList: View {
                 DispatchQueue.main.async { proxy.scrollTo(id) }
             }
         }
-    }
-
-    /// The date labels, by the conversation each one stands above. None in Outbox, and none when
-    /// the list is short or not newest first.
-    static func sections(_ groups: [MailConversation], place: MailModel.Place, now: Date = Date(),
-                         calendar: Calendar = .current) -> [MailConversationID: MailDateSection] {
-        guard place != .outbox else { return [:] }
-        let starts = MailDateSections.starts(groups.map(\.latest.summary.date), now: now, calendar: calendar)
-        return Dictionary(uniqueKeysWithValues: starts.map { (groups[$0.key].id, $0.value) })
     }
 
     private var selection: Binding<Set<Int64>> {

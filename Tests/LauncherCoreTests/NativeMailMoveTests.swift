@@ -140,6 +140,8 @@ final class NativeMailMoveTests: XCTestCase {
         try await waitUntil("the archive's sync") { try await self.box("Archive").uidNext != nil }
         let kept = try await store.hasBody(row)
         XCTAssertTrue(kept)
+        let unread = try await store.missingReplyIDs(in: archive, below: nil, limit: 10)
+        XCTAssertTrue(unread.isEmpty, "Its reply headers came along, so it stays in its conversation")
         let bodies = server.lock.withLock { server.log.filter { $0 == "UID FETCH" }.count } - fetches
         XCTAssertLessThanOrEqual(bodies, 3, "Headers and flags only")
         // Undo brings the body back too.

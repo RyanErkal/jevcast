@@ -104,6 +104,10 @@ public struct MailSummary: Codable, Equatable, Sendable, Identifiable, Hashable 
     public let messageKey: String
     /// Gmail's label mailboxes for this row, such as its Inbox. The row itself lives in All Mail (`mailbox`).
     public var labels: [Int64] = []
+    /// The Message-ID header, and the messages this one replies to: empty when it is not a reply,
+    /// nil when the index does not say.
+    public var headerMessageID: String?
+    public var replyIDs: [String]?
     public init(rowID: Int64, mailbox: Int64, subject: String, senderName: String, senderAddress: String, snippet: String,
                 date: Date, read: Bool, flagged: Bool, conversation: Int64, messageKey: String? = nil) {
         self.rowID = rowID; self.mailbox = mailbox; self.subject = subject; self.senderName = senderName; self.senderAddress = senderAddress

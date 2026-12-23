@@ -71,15 +71,17 @@ extension NativeMailStore {
                 senders[senderKey] = sender
                 try db.run("""
                     INSERT INTO messages (message_id, global_message_id, sender, subject_prefix, subject, date_received, mailbox,
-                        read, flagged, deleted, size, conversation_id, remote_uid, answered, header_message_id, bulk)
-                    VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        read, flagged, deleted, size, conversation_id, remote_uid, answered, header_message_id, bulk, reply_ids)
+                    VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(mailbox, remote_uid) DO UPDATE SET read = excluded.read, flagged = excluded.flagged,
-                        answered = excluded.answered, deleted = CASE WHEN pending_hide = 1 THEN 1 ELSE excluded.deleted END
+                        answered = excluded.answered, deleted = CASE WHEN pending_hide = 1 THEN 1 ELSE excluded.deleted END,
+                        reply_ids = COALESCE(excluded.reply_ids, reply_ids)
                     """, [.int(message.messageKey), .int(message.globalKey != 0 ? message.globalKey : message.messageKey), .int(sender),
                           .int(subject), .int(Int64(message.date.timeIntervalSince1970)), .int(mailbox),
                           .int(message.read ? 1 : 0), .int(message.flagged ? 1 : 0), .int(message.deleted ? 1 : 0), .int(message.size),
                           message.conversation != 0 ? .int(message.conversation) : .null, .int(Int64(message.uid)),
-                          .int(message.answered ? 1 : 0), message.messageID.map { .text($0) } ?? .null, .int(message.bulk ? 1 : 0)])
+                          .int(message.answered ? 1 : 0), message.messageID.map { .text($0) } ?? .null, .int(message.bulk ? 1 : 0),
+                          message.replyIDs.map { .text($0.joined(separator: " ")) } ?? .null])
                 if let rowID = try db.rows("SELECT ROWID FROM messages WHERE mailbox = ? AND remote_uid = ?", [.int(mailbox), .int(Int64(message.uid))]).first?.first?.int {
                     try updateSearchIndex(rowID)
                 }
@@ -87,6 +89,23 @@ extension NativeMailStore {
             if accepted { try refreshCounts(mailbox) }
         }
         if accepted { touched() }
+    }
+
+    /// Messages whose reply headers were never read, newest first, below `ceiling`.
+    func missingReplyIDs(in mailbox: Int64, below ceiling: UInt32?, limit: Int) throws -> [UInt32] {
+        try db.rows("SELECT remote_uid FROM messages WHERE mailbox = ? AND reply_ids IS NULL AND remote_uid < ? ORDER BY remote_uid DESC LIMIT ?",
+                    [.int(mailbox), .int(ceiling.map(Int64.init) ?? .max), .int(Int64(limit))]).compactMap { $0.first?.int.flatMap(UInt32.init(exactly:)) }
+    }
+
+    func setReplyIDs(_ replies: [(uid: UInt32, ids: [String])], in mailbox: Int64) throws {
+        guard !replies.isEmpty else { return }
+        try db.transaction {
+            for reply in replies {
+                try db.run("UPDATE messages SET reply_ids = ? WHERE mailbox = ? AND remote_uid = ?",
+                           [.text(reply.ids.joined(separator: " ")), .int(mailbox), .int(Int64(reply.uid))])
+            }
+        }
+        touched()
     }
 
     private func intern(subject: String) throws -> Int64 {
@@ -266,7 +285,7 @@ extension NativeMailStore {
     /// A row for message `old` in another mailbox, with its text and body mark. A row already there,
     /// as in Gmail's All Mail, gets the body only when it has none. Nil when nothing was handed over.
     private func file(_ old: Int64, in mailbox: Int64, uid: UInt32) throws -> Int64? {
-        let columns = "message_id, global_message_id, sender, subject_prefix, subject, date_received, read, flagged, size, conversation_id, answered, header_message_id, bulk, priority"
+        let columns = "message_id, global_message_id, sender, subject_prefix, subject, date_received, read, flagged, size, conversation_id, answered, header_message_id, bulk, priority, reply_ids"
         try db.run("""
             INSERT INTO messages (mailbox, remote_uid, \(columns)) SELECT ?, ?, \(columns) FROM messages WHERE ROWID = ?
             ON CONFLICT(mailbox, remote_uid) DO NOTHING

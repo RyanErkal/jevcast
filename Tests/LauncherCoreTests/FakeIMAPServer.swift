@@ -18,6 +18,8 @@ final class FakeIMAPServer: @unchecked Sendable {
     var password = "app-password"
     /// Answers every sign-in with this NO text, such as "[UNAVAILABLE] Try again later".
     var signInRefusal: String?
+    /// Like Gmail: every message is in this conversation. Needs the X-GM-EXT-1 capability.
+    var gmailThread: UInt64?
     var modSeq: UInt64 = 100
     /// Like Yahoo: without UIDONLY a mailbox shows only its newest this-many messages.
     var visibleLimit: Int?
@@ -54,12 +56,12 @@ final class FakeIMAPServer: @unchecked Sendable {
     /// Adds a message as if it arrived, and tells IDLE connections.
     @discardableResult
     func deliver(to name: String, subject: String, from: String = "Sam <sam@example.com>", body: String = "Hello",
-                 flags: Set<String> = [], date: Date = Date(timeIntervalSince1970: 1_790_000_000), messageID: String? = nil) -> UInt32 {
+                 flags: Set<String> = [], date: Date = Date(timeIntervalSince1970: 1_790_000_000), messageID: String? = nil, inReplyTo: String? = nil) -> UInt32 {
         let raw = """
         From: \(from)\r
         To: me@example.com\r
         Subject: \(subject)\r
-        Message-ID: \(messageID ?? "<\(UUID().uuidString)@example.com>")\r
+        Message-ID: \(messageID ?? "<\(UUID().uuidString)@example.com>")\r\(inReplyTo.map { "\nIn-Reply-To: " + $0 + "\r" } ?? "")
         Date: Tue, 29 Sep 2026 06:00:00 +0000\r
         Content-Type: text/plain; charset=utf-8\r
         \r
@@ -378,6 +380,7 @@ final class FakeIMAPTransport: MailTransport, @unchecked Sendable {
                 var parts = ["UID \(message.uid)", "FLAGS (\(message.flags.sorted().joined(separator: " ")))"]
                 if itemText.contains("INTERNALDATE") { parts.append("INTERNALDATE \"\(IMAPDate.format(message.date))\"") }
                 if itemText.contains("RFC822.SIZE") { parts.append("RFC822.SIZE \(message.raw.count)") }
+                if itemText.contains("X-GM-THRID"), let thread = server.gmailThread { parts.append("X-GM-THRID \(thread)") }
                 var literal: Data?
                 if itemText.contains("HEADER.FIELDS") {
                     let header = MIMEMessage.splitHeaders(message.raw).0 + Data("\r\n\r\n".utf8)

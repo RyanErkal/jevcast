@@ -1,35 +1,6 @@
 import SwiftUI
 import LauncherCore
 
-/// One line of the message list: a date label or a conversation. Each is exactly one view, so
-/// SwiftUI can count and compare the lines without drawing them. A label placed beside its row in
-/// one element made every change walk the whole mailbox.
-enum MailListLine: Identifiable {
-    /// The label above the row with this ID.
-    case label(MailDateSection, above: Int64)
-    case row(MailConversation)
-
-    /// A row has its newest message's ID, which the selection and scrolling use. A label has the
-    /// negative of the row's below it; message IDs are always positive.
-    var id: Int64 {
-        switch self {
-        case .label(_, let rowID): return -rowID
-        case .row(let conversation): return conversation.latest.summary.rowID
-        }
-    }
-    var isLabel: Bool { if case .label = self { return true }; return false }
-
-    static func lines(_ groups: [MailConversation], sections: [MailConversationID: MailDateSection]) -> [MailListLine] {
-        var lines: [MailListLine] = []
-        lines.reserveCapacity(groups.count + sections.count)
-        for conversation in groups {
-            if let section = sections[conversation.id] { lines.append(.label(section, above: conversation.latest.summary.rowID)) }
-            lines.append(.row(conversation))
-        }
-        return lines
-    }
-}
-
 /// Everything the message list shows, read from the model once per change. Two equal states draw
 /// the same list.
 struct MailListState: Equatable {
@@ -54,7 +25,7 @@ struct MailListState: Equatable {
 
     @MainActor init(_ model: MailModel, compact: Bool) {
         groups = model.conversationGroups
-        // Date labels, account names, VIP marks, and row buttons, worked out once per change of the rows.
+        // Account names, VIP marks, and row buttons, worked out once per change of the rows.
         meta = model.listMetadata
         selected = model.selectedConversationRowIDs
         focused = model.selectedConversationRowID
@@ -123,20 +94,25 @@ struct MailListTableView: View, Equatable {
     var body: some View {
         ScrollViewReader { proxy in
             List(selection: selection) {
-                ForEach(MailListLine.lines(state.groups, sections: state.meta.sections)) { line in
-                    let wash = wash(line)
-                    MailListLineView(line: line, state: state, wash: wash) { action in model.runRowAction(action, on: [line.id], page: page) }
+                // Each conversation is exactly one view, so SwiftUI can count and compare the rows
+                // without drawing them. A second view beside a row makes every change walk the mailbox.
+                ForEach(state.groups, id: \.latest.summary.rowID) { conversation in
+                    let latest = conversation.latest.summary, meta = state.meta
+                    let act = { (action: MailRowAction) in model.runRowAction(action, on: [latest.rowID], page: page) }
+                    MailConversationSummaryRow(conversation: conversation, isVIP: meta.vip.contains(latest.rowID),
+                                               accountTitle: meta.accountTitles[conversation.accountID], highlight: state.highlight,
+                                               selection: wash(latest.rowID), compact: state.compact, hoverActions: meta.hoverActions(latest),
+                                               act: act, day: meta.key.day)
+                        .equatable()
                         // One wash per selected row, drawn here; the table's own is off.
-                        .listRowBackground(MailListWash.background(wash))
+                        .listRowBackground(MailListWash.background(wash(latest.rowID)))
                         .listRowSeparator(.hidden)
-                        .modifier(swipe(line))
-                        .selectionDisabled(line.isLabel)
-                        .tag(line.id)
+                        .modifier(MailRowSwipe(actions: meta.hoverActions(latest), unread: !latest.read, act: act))
+                        .tag(latest.rowID)
                         // Not .onDrag: on a List row it takes the mouse click, so a click selects nothing.
-                        .itemProvider { line.isLabel ? nil : NSItemProvider(object: NSString(string: String(line.id))) }
+                        .itemProvider { NSItemProvider(object: NSString(string: String(latest.rowID))) }
                         .onAppear {
-                            if case .row(let conversation) = line,
-                               conversation.messages.contains(where: { $0.summary.rowID == model.pageTriggerID }) { model.loadNextPage() }
+                            if conversation.messages.contains(where: { $0.summary.rowID == model.pageTriggerID }) { model.loadNextPage() }
                         }
                 }
                 footer
@@ -172,15 +148,8 @@ struct MailListTableView: View, Equatable {
         }
     }
 
-    private func wash(_ line: MailListLine) -> MailRowHighlight {
-        line.id == state.focused ? .focused : state.selected.contains(line.id) ? .member : .none
-    }
-
-    /// A date label has no swipes.
-    private func swipe(_ line: MailListLine) -> MailRowSwipe {
-        guard case .row(let conversation) = line else { return MailRowSwipe(actions: [], unread: false) { _ in } }
-        let latest = conversation.latest.summary
-        return MailRowSwipe(actions: state.meta.hoverActions(latest), unread: !latest.read) { model.runRowAction($0, on: [latest.rowID], page: page) }
+    private func wash(_ rowID: Int64) -> MailRowHighlight {
+        rowID == state.focused ? .focused : state.selected.contains(rowID) ? .member : .none
     }
 
     @ViewBuilder private var footer: some View {
@@ -207,28 +176,6 @@ struct MailListTableView: View, Equatable {
             ProgressView().controlSize(.small).frame(maxWidth: .infinity).selectionDisabled()
         default:
             EmptyView()
-        }
-    }
-}
-
-/// A date label or a conversation's row, as one view.
-private struct MailListLineView: View {
-    let line: MailListLine
-    let state: MailListState
-    let wash: MailRowHighlight
-    let act: (MailRowAction) -> Void
-
-    var body: some View {
-        switch line {
-        case .label(let section, _):
-            MailDateSectionLabel(section: section)
-        case .row(let conversation):
-            let latest = conversation.latest.summary, meta = state.meta
-            MailConversationSummaryRow(conversation: conversation, isVIP: meta.vip.contains(latest.rowID),
-                                       accountTitle: meta.accountTitles[conversation.accountID], highlight: state.highlight,
-                                       selection: wash, compact: state.compact, hoverActions: meta.hoverActions(latest),
-                                       act: act, day: meta.key.day)
-                .equatable()
         }
     }
 }

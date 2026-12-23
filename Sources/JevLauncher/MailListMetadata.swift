@@ -20,7 +20,7 @@ struct MailConversationIndex {
     }
 }
 
-/// What the list draws beside its rows: the date labels, the account names, the VIP rows, and
+/// What the list draws beside its rows: the account names, the VIP rows, and
 /// the buttons under the pointer. It is worked out once per grouping of the list (and when the
 /// place, the day, the VIP senders, or the accounts change), not on every redraw, so typing a
 /// draft does not walk the whole mailbox again.
@@ -35,7 +35,6 @@ struct MailListMetadata {
     }
 
     let key: Key
-    let sections: [MailConversationID: MailDateSection]
     let accountTitles: [String: String]
     /// Rows with a message from a VIP sender.
     let vip: Set<Int64>
@@ -66,8 +65,7 @@ extension MailModel {
             }
             if !vipAddresses.isEmpty, conversation.messages.contains(where: { isVIP($0.summary) }) { vip.insert(message.rowID) }
         }
-        let metadata = MailListMetadata(key: key, sections: MailMessageList.sections(groups, place: place),
-                                        accountTitles: accountTitles(for: groups), vip: vip, hover: hover)
+        let metadata = MailListMetadata(key: key, accountTitles: accountTitles(for: groups), vip: vip, hover: hover)
         listMetadataCache = metadata
         listMetadataBuilds &+= 1
         return metadata

@@ -2,6 +2,19 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
+## [1.28.0] - 2026-12-23
+
+- Mail stays quick with thousands of messages loaded. The list and the mailbox sidebar draw again only when something in them changes, not at every arrow key, sync, or letter in a draft.
+- An archive, delete, or move is sent even when the mail connection died while idle. Before, the message could leave the list, stay on the server, and wait under “Mail changes need review”. Without a network the change waits and is sent once.
+- Several selected messages archive, move, delete, and undo together instead of one at a time. An archived message keeps its downloaded text.
+- The messages beside the open one download ahead, and saving a long reply no longer holds up typing.
+- Calendar opens with the Google events it showed last, kept in a file only you can read, while the current ones load. Each account shows as it answers. Selecting an event and typing in the event editor are faster.
+- The launcher closes as soon as you press Return on an app. If the app cannot open, the launcher comes back and says why. Searches that name a window action are faster.
+- Jevcast does less while idle: clipboard history and automation records are read and written only when they change.
+- The Mail list shows only your messages. The Today, Yesterday and month headings between them are gone; each row still shows its date.
+- Separate emails with the same sender and subject, such as sign-up notices, have a row each. Before, Mail followed Gmail and put them in one conversation. Real replies still stay together.
+- A designed email in a conversation fills its card with its own page colour, so a dark email has no white frame. Its text keeps the right colour in dark appearance.
+
 ## [1.27.0] - 2026-12-22
 
 - Mail has one row of controls instead of two. The Mail and Calendar switch, the mailbox's name and tools, the message's actions and search share it, so more of the panel is mail.

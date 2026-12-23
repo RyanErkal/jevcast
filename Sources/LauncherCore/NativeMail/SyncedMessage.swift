@@ -17,11 +17,17 @@ public struct SyncedMessage: Sendable, Equatable {
     /// Gmail's own message number, which is the same in every mailbox, when known.
     public var globalKey: Int64 = 0
     public var conversation: Int64 = 0
+    /// The start of the thread and the message this one answers. Empty when it is not a reply;
+    /// nil when its headers were not read.
+    public var replyIDs: [String]?
     /// List-Unsubscribe or a bulk Precedence header: mail sent to many people.
     public var bulk = false
 
     /// The header fields sync asks for, besides flags and dates.
     public static let headerFields = "DATE FROM SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES LIST-UNSUBSCRIBE PRECEDENCE"
+
+    /// FETCH items for a message stored before the reply headers were kept.
+    static let replyItems = "(UID BODY.PEEK[HEADER.FIELDS (IN-REPLY-TO REFERENCES)])"
 
     /// FETCH items for a list row. Gmail's items add its message and thread numbers.
     public static func fetchItems(gmail: Bool) -> String {
@@ -45,6 +51,9 @@ public struct SyncedMessage: Sendable, Equatable {
             }
             messageID = value("Message-ID").flatMap(MailReplies.messageIDs)?.first
             let parents = (value("References").flatMap(MailReplies.messageIDs) ?? []) + (value("In-Reply-To").flatMap(MailReplies.messageIDs) ?? [])
+            var replies: [String] = []
+            for id in [parents.first, parents.last].compactMap(MailConversationHeader.normalise) where !replies.contains(id) { replies.append(id) }
+            replyIDs = replies
             let root = parents.first ?? messageID
             conversation = root.map(Self.hash) ?? 0
             let precedence = value("Precedence")?.lowercased() ?? ""

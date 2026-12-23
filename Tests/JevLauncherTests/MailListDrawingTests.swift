@@ -87,18 +87,7 @@ final class MailListDrawingTests: XCTestCase {
         XCTAssertNotEqual(state(), counted)
     }
 
-    func testEachLineIsOneViewWithItsOwnID() {
-        let model = demo(60)
-        let lines = MailListLine.lines(model.conversationGroups, sections: model.listMetadata.sections)
-        let labels = lines.filter(\.isLabel)
-        XCTAssertFalse(labels.isEmpty)
-        XCTAssertEqual(lines.count, 60 + labels.count)
-        XCTAssertEqual(Set(lines.map(\.id)).count, lines.count)
-        XCTAssertTrue(lines[0].isLabel, "The label stands above its first row")
-        XCTAssertEqual(lines[1].id, 1)
-    }
-
-    func testTheKeyboardScrollsToARowFarDownAndSelectAllSkipsLabels() throws {
+    func testTheKeyboardScrollsToARowFarDown() throws {
         let model = demo(300)
         let host = NSHostingView(rootView: MailMessageList(model: model, scrollsToSelection: true).frame(width: 320, height: 400))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
@@ -109,15 +98,13 @@ final class MailListDrawingTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.6))
         func table(in view: NSView) -> NSTableView? { (view as? NSTableView) ?? view.subviews.lazy.compactMap(table).first }
         let list = try XCTUnwrap(table(in: host))
-        let lines = MailListLine.lines(model.conversationGroups, sections: model.listMetadata.sections)
-        XCTAssertGreaterThanOrEqual(list.numberOfRows, lines.count)
-        let place = try XCTUnwrap(lines.firstIndex { $0.id == 200 })
+        let groups = model.conversationGroups
+        XCTAssertGreaterThanOrEqual(list.numberOfRows, groups.count)
+        let place = try XCTUnwrap(groups.firstIndex { $0.latest.summary.rowID == 200 })
         XCTAssertFalse(list.rows(in: list.visibleRect).contains(place))
         model.select(200, byUser: true)
         RunLoop.main.run(until: Date().addingTimeInterval(0.6))
         XCTAssertTrue(list.rows(in: list.visibleRect).contains(place), "The selected row scrolls into view")
-        XCTAssertEqual(list.selectedRowIndexes, IndexSet(integer: place), "The table selects that row, not the label beside it")
-        let label = try XCTUnwrap(lines.firstIndex(where: \.isLabel))
-        XCTAssertEqual(list.delegate?.tableView?(list, shouldSelectRow: label) ?? false, false, "A label cannot be selected")
+        XCTAssertEqual(list.selectedRowIndexes, IndexSet(integer: place), "The table selects that row")
     }
 }

@@ -3,8 +3,7 @@ import SwiftUI
 import LauncherCore
 
 /// The message list in the panel. Rows keep their message IDs, and the next page loads when a
-/// row near the end appears. Date labels sit between rows; they are rows of their own that cannot
-/// be selected, so the keys, Select All, and paging step over them.
+/// row near the end appears.
 struct MailMessageList: View {
     @ObservedObject var model: MailModel
     /// The panel, for Snooze and its account checks. Nil in tests of the list alone.
@@ -24,15 +23,6 @@ struct MailMessageList: View {
         MailListTableView(state: MailListState(model, compact: compact), model: model, page: page, scrollsToSelection: scrollsToSelection,
                           table: table, selection: selection, onDoubleClick: onDoubleClick)
             .equatable()
-    }
-
-    /// The date labels, by the conversation each one stands above. None in Outbox, and none when
-    /// the list is short or not newest first.
-    static func sections(_ groups: [MailConversation], place: MailModel.Place, now: Date = Date(),
-                         calendar: Calendar = .current) -> [MailConversationID: MailDateSection] {
-        guard place != .outbox else { return [:] }
-        let starts = MailDateSections.starts(groups.map(\.latest.summary.date), now: now, calendar: calendar)
-        return Dictionary(uniqueKeysWithValues: starts.map { (groups[$0.key].id, $0.value) })
     }
 
     private var selection: Binding<Set<Int64>> {

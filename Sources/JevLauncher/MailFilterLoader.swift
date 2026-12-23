@@ -58,7 +58,8 @@ enum MailFilterLoader {
                 }
                 if let detail {
                     conversationHeaders[message.rowID] = MailConversationHeader(message: detail,
-                        providerThreadID: message.conversation != message.rowID ? message.conversation : nil)
+                        providerThreadID: message.conversation != message.rowID ? message.conversation : nil,
+                        repliesKnown: message.replyIDs != nil)
                     if !detail.attachments.isEmpty { attachments.insert(message.rowID) }
                 }
                 if filter.matches(message, metadata: metadata[message.rowID]) { found.append(message) }

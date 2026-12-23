@@ -2,9 +2,11 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.27.1] - 2026-12-23
 
 - The Mail list shows only your messages. The Today, Yesterday and month headings between them are gone; each row still shows its date.
+- Separate emails with the same sender and subject, such as sign-up notices, have a row each. Before, Mail followed Gmail and put them in one conversation. Real replies still stay together.
+- A designed email in a conversation fills its card with its own page colour, so a dark email has no white frame. Its text keeps the right colour in dark appearance.
 
 ## [1.27.0] - 2026-12-22
 

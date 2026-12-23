@@ -160,6 +160,10 @@ public actor NativeMailStore {
         if !columns.contains("history_floor_uid") {
             try db.exec("ALTER TABLE mailboxes ADD COLUMN history_floor_uid INTEGER;")
         }
+        // The messages a message replies to: empty for none, NULL until its headers are read.
+        if !(try db.rows("PRAGMA table_info(messages)")).contains(where: { $0.count > 1 && $0[1].text == "reply_ids" }) {
+            try db.exec("ALTER TABLE messages ADD COLUMN reply_ids TEXT;")
+        }
         try db.exec("CREATE INDEX IF NOT EXISTS offline_actions_identity ON offline_actions(account, mailbox_name, uid_validity, uid, kind);")
     }
 

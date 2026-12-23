@@ -284,6 +284,46 @@ final class MailThreadPresentationTests: XCTestCase {
         XCTAssertTrue(html.contains("<p>Reply</p>"))
     }
 
+    func testADesignedReplysCardTakesItsPageColour() {
+        func rule(_ html: String) -> String? {
+            MailHTML.threadFragment(html, className: "c").range(of: #":where\(\.c\)\{[^}]*\}"#, options: .regularExpression)
+                .map { String(MailHTML.threadFragment(html, className: "c")[$0]) }
+        }
+        XCTAssertEqual(rule("<html style=\"background-color:#121417\"><body>Hi</body></html>"), ":where(.c){background-color:#121417;}")
+        XCTAssertEqual(rule("<body bgcolor=\"#000000\" text=\"#ffffff\">Hi</body>"), ":where(.c){background-color:#000000;color:#ffffff;}")
+        XCTAssertEqual(rule("<body class=x style='margin:0; background: rgb(1, 2, 3) url(a.png)'>Hi</body>"), ":where(.c){background-color:rgb(1, 2, 3);}")
+        XCTAssertNil(rule("<table><tr><td style=\"background:#121417\">Hi</td></tr></table>"), "Only the page's own colour counts")
+        XCTAssertNil(rule("<body style=\"background-color:red}*{display:none\">Hi</body>"), "Nothing but a colour reaches the style")
+        let page = MailHTML.threadFragment("<body class=\"lb-page\" style=\"margin:0\">Hi</body>", className: "c")
+        XCTAssertTrue(page.contains("<div data-jev-page class=\"c lb-page\""), "The page keeps the sender's class")
+        XCTAssertEqual(page.components(separatedBy: "<div").count, page.components(separatedBy: "</div>").count)
+    }
+
+    func testNoFrameShowsAroundADesignedReply() async throws {
+        let model = try XCTUnwrap(MailSnapshots.designedThread().mail)
+        var entries: [MailThreadHTML.Entry] = []
+        for item in try XCTUnwrap(model.selectedConversation).messages.prefix(3) {
+            entries.append(.init(message: item.summary, body: await model.conversationBody(item.summary)))
+        }
+        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 700, height: 600))
+        web.loadHTMLString(MailHTMLView.document(MailThreadHTML.render(entries, prefersPlain: false), remote: false, fitsWidth: true, surface: .thread), baseURL: nil)
+        // Each sheet's size against its card's, its colour, its page's space, and its tables' text colour.
+        let script = """
+            [...document.querySelectorAll('.jev-html:not(.jev-simple)')].map(card => {
+              const sheet = card.querySelector('.jev-sheet'), a = card.getBoundingClientRect(), b = sheet.getBoundingClientRect();
+              return [Math.abs(a.width - b.width) < 1 && Math.abs(a.height - b.height) < 1, getComputedStyle(sheet).backgroundColor,
+                      getComputedStyle(sheet.querySelector('[data-jev-page]')).paddingTop, getComputedStyle(sheet.querySelector('table')).color].join('|') })
+            """
+        var cards: [String] = []
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline, cards.count < 3 {
+            try await Task.sleep(nanoseconds: 100_000_000)
+            if !web.isLoading { cards = (try? await web.evaluateJavaScript(script) as? [String]) ?? [] }
+        }
+        XCTAssertEqual(cards, ["true|rgb(20, 23, 31)|12px|rgb(233, 228, 218)", "true|rgb(241, 236, 228)|12px|rgb(32, 33, 36)",
+                               "true|rgba(0, 0, 0, 0)|12px|rgb(32, 33, 36)"])
+    }
+
     private static func webView(in view: NSView?) -> WKWebView? {
         guard let view else { return nil }
         if let web = view as? WKWebView { return web }

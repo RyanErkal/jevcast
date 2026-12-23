@@ -277,7 +277,7 @@ enum MailStore {
     }
 
     private static func cursor(_ row: [SQLiteReader.Value]?) -> Cursor? {
-        guard let row, row.count == 11, let id = row[0].int else { return nil }
+        guard let row, row.count == listColumnCount, let id = row[0].int else { return nil }
         return Cursor(date: row[6].double ?? 0, rowID: id)
     }
 
@@ -377,14 +377,19 @@ enum MailStore {
         return Scope(ctes: ctes, rows: rows, arguments: arguments, words: searchWords)
     }
 
+    /// How many columns `listColumns` names.
+    static let listColumnCount = 13
+
     /// The columns `makePage` reads, for rows `m` joined to their subject `s` and sender `a`.
     static func listColumns(_ cols: Set<String>, preview: Bool) -> String {
         let c = Columns(cols)
         let summary = c.summary && preview ? "COALESCE((SELECT summary FROM summaries WHERE ROWID = m.summary), '')" : "''"
         let conversation = cols.contains("conversation_id") ? "COALESCE(m.conversation_id, m.ROWID)" : "m.ROWID"
+        // Only Jevcast's own store keeps the reply headers.
+        let replies = cols.contains("reply_ids") && cols.contains("header_message_id") ? "m.header_message_id, m.reply_ids" : "NULL, NULL"
         return """
         m.ROWID, m.mailbox, \(c.prefix)COALESCE(s.subject, ''), COALESCE(a.comment, ''), COALESCE(a.address, ''),
-               \(summary), m.date_received, \(c.read), \(c.flagged), \(conversation), \(c.key)
+               \(summary), m.date_received, \(c.read), \(c.flagged), \(conversation), \(c.key), \(replies)
         """
     }
 
@@ -414,7 +419,7 @@ enum MailStore {
     static func canonicalRows(_ db: SQLiteReader, _ cols: Set<String>, _ query: Query, _ rows: [[SQLiteReader.Value]]) throws -> [[SQLiteReader.Value]] {
         let c = Columns(cols)
         var globals: [Int64] = [], messageIDs: [Int64] = []
-        for row in rows where row.count == 11 {
+        for row in rows where row.count == listColumnCount {
             guard let key = row[10].text else { continue }
             if key.hasPrefix("global:"), let id = Int64(key.dropFirst(7)) { globals.append(id) }
             if key.hasPrefix("message:"), let id = Int64(key.dropFirst(8)) { messageIDs.append(id) }
@@ -462,7 +467,7 @@ enum MailStore {
         try read("global_message_id", Array(Set(globals)), extra: "")
         try read("message_id", Array(Set(messageIDs)), extra: cols.contains("global_message_id") ? "COALESCE(m.global_message_id, 0) = 0 AND " : "")
         return rows.filter { row in
-            guard row.count == 11, let id = row[0].int, let key = row[10].text, let chosen = best[key] else { return true }
+            guard row.count == listColumnCount, let id = row[0].int, let key = row[10].text, let chosen = best[key] else { return true }
             return chosen.rowID == id
         }
     }
@@ -488,12 +493,14 @@ enum MailStore {
     static func summaries(_ rows: [[SQLiteReader.Value]]) -> [MailSummary] {
         var messages: [MailSummary] = []
         for row in rows {
-            guard row.count == 11, let id = row[0].int else { continue }
-            let message = MailSummary(rowID: id, mailbox: row[1].int ?? 0, subject: row[2].text ?? "", senderName: row[3].text ?? "",
+            guard row.count == listColumnCount, let id = row[0].int else { continue }
+            var message = MailSummary(rowID: id, mailbox: row[1].int ?? 0, subject: row[2].text ?? "", senderName: row[3].text ?? "",
                                       senderAddress: row[4].text ?? "", snippet: row[5].text ?? "",
                                       date: Date(timeIntervalSince1970: row[6].double ?? 0),
                                       read: (row[7].int ?? 0) != 0, flagged: (row[8].int ?? 0) != 0,
                                       conversation: row[9].int ?? id, messageKey: row[10].text ?? "row:\(id)")
+            message.headerMessageID = row[11].text
+            message.replyIDs = row[12].text.map { $0.split(separator: " ").map(String.init) }
             messages.append(message)
         }
         return messages

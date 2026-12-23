@@ -83,7 +83,8 @@ extension MailModel {
     /// fallback reference grouping and attachment badges without loading every body.
     func rememberConversationMetadata(_ message: MailSummary, detail: MIMEMessage, providerThreadID: Int64? = nil) {
         conversationHeaders[message.rowID] = MailConversationHeader(message: detail,
-                                                                       providerThreadID: providerThreadID ?? (message.conversation != message.rowID ? message.conversation : nil))
+                                                                       providerThreadID: providerThreadID ?? (message.conversation != message.rowID ? message.conversation : nil),
+                                                                       repliesKnown: message.replyIDs != nil)
         if !detail.attachments.isEmpty { conversationAttachments.insert(message.rowID) }
     }
 }

@@ -23,6 +23,8 @@ enum MailSnapshots {
             panel("mail-thread-compact", thread(), width: 980),
             panel("mail-thread-smallest", thread(), width: 860),
             panel("mail-thread-light", thread(), width: 980),
+            panel("mail-thread-designed", designedThread(), width: 980),
+            panel("mail-thread-designed-light", designedThread(), width: 980),
             panel("mail-designed", MailPage(mail: workspace(designed: true))),
             panel("mail-designed-light", MailPage(mail: workspace(designed: true)), width: 980),
             panel("mail-designed-smallest", MailPage(mail: workspace(designed: true)), width: 860),
@@ -463,6 +465,17 @@ enum MailSnapshots {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("jevcast-mail-demo-" + UUID().uuidString)
         let features = MailFeatureCenter(directory: directory, defaults: nil, accounts: [account])
         return MailPage(mail: model, accountCenter: center, features: features)
+    }
+
+    /// A conversation of designed messages: a dark page, a tinted one, and one with no page colour.
+    static func designedThread() -> MailPage {
+        let page = thread()
+        let bare = "From: sam@example.com\r\nTo: alex@example.com\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+            + "<table><tr><td style=\"font:15px Helvetica,sans-serif;color:#3c4458\">Friday works. Shall we meet at the studio?</td></tr></table>"
+        for (rowID, raw) in [(Int64(100), darkPageMessage()), (101, designedMessage()), (102, bare)] {
+            if let detail = MIMEMessage.parse(Data(raw.utf8)) { page.mail?.installDemoBody(detail, rowID: rowID) }
+        }
+        return page
     }
 
     static func keyboardSelection() -> MailPage {

@@ -55,16 +55,17 @@ struct MailSidebarRow: View {
 struct MailSidebarMailbox: View {
     let box: MailMailbox
     let title: String
-    @ObservedObject var model: MailModel
+    let state: MailSidebarState
+    let model: MailModel
     var expanded: Binding<Bool>? = nil
 
     var body: some View {
-        MailSidebarRow(title: title, symbol: symbol, count: count, selected: model.place == .mailbox(box.rowID), expanded: expanded) {
+        MailSidebarRow(title: title, symbol: symbol, count: count, selected: state.place == .mailbox(box.rowID), expanded: expanded) {
             model.place = .mailbox(box.rowID)
         }
         .help(help)
         .contextMenu {
-            Button(model.isFavorite(box) ? "Remove from Favourites" : "Add to Favourites") { model.toggleFavorite(box) }
+            Button(state.isFavourite(box) ? "Remove from Favourites" : "Add to Favourites") { model.toggleFavorite(box) }
             if NativeMailCenter.isActive {
                 Divider()
                 Button("New Folder Inside…") { model.folderRequest = .init(kind: .create, accountID: box.accountID, box: box) }

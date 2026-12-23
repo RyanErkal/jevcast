@@ -59,6 +59,34 @@ final class MailListDrawingTests: XCTestCase {
         watch.cancel()
     }
 
+    func testOnlyWhatTheSidebarShowsDrawsItAgain() {
+        let model = demo(40), center = NativeMailCenter(backend: .jevcast, defaults: nil)
+        model.compose()
+        func state() -> MailSidebarState { MailSidebarState(model, center) }
+        let before = state()
+        XCTAssertEqual(before.accounts.map(\.id), ["demo"])
+        // A letter in a draft, a selected row, and a note are not in the sidebar.
+        model.draft?.body = "Typing"
+        model.select(4, byUser: true)
+        model.banner = "Checking for new mail…"
+        XCTAssertEqual(state(), before)
+        // A sync that ends as it began, minutes later, is not either.
+        center.showDemoState("demo", .ready(Date()))
+        let ready = state()
+        XCTAssertNotEqual(ready, before)
+        center.showDemoState("demo", .ready(Date().addingTimeInterval(60)))
+        XCTAssertEqual(state(), ready)
+        // A failure, an unread count, and a closed account are.
+        center.showDemoState("demo", .failed("No answer", signIn: false))
+        let failed = state()
+        XCTAssertEqual(failed.accounts.first?.mark, .attention)
+        model.mailboxes = [MailMailbox(rowID: 1, url: "imap://demo/INBOX", unread: 9, total: 40, serverRole: .inbox, serverUnread: 9)]
+        let counted = state()
+        XCTAssertNotEqual(counted, failed)
+        model.setMailboxExpanded("account:demo", false)
+        XCTAssertNotEqual(state(), counted)
+    }
+
     func testEachLineIsOneViewWithItsOwnID() {
         let model = demo(60)
         let lines = MailListLine.lines(model.conversationGroups, sections: model.listMetadata.sections)

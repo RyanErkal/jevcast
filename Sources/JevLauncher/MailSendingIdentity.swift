@@ -1,7 +1,7 @@
 import AppKit
 import LauncherCore
 
-struct MailSendingIdentity: Identifiable, Equatable {
+struct MailSendingIdentity: Identifiable, Equatable, Sendable {
     let accountID: String
     let address: String
     let name: String

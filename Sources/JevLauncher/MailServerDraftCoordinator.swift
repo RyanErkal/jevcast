@@ -481,7 +481,8 @@ final class MailServerDraftCoordinator: ObservableObject {
             throw LauncherError("This draft's server copy belongs to another account. Discard it or select the original account.")
         }
         let sender = model.senders.first { $0.accountID == accountID && $0.address.caseInsensitiveCompare(draft.fromAddress ?? "") == .orderedSame }
-        let raw = try MailServerDraftRenderer.render(draft, sender: sender)
+        // Encoding a long quoted message takes long enough to hold up typing, so it runs elsewhere.
+        let raw = try await Task.detached(priority: .utility) { try MailServerDraftRenderer.render(draft, sender: sender) }.value
         let replacing = slot.reference ?? draft.serverDraftReference
         let result = try await saveOnServer(accountID: accountID, raw: raw, messageID: draft.sendingMessageID,
                                             replacing: replacing)

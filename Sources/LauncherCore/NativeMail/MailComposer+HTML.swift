@@ -105,9 +105,63 @@ public enum MailHTML {
     }
 
     /// A complete sender document embedded in a thread without leaking styles into other replies.
+    /// The outer sheet stands for the browser's canvas: it fills its card with the sender's page
+    /// colour. The inner page has the sender's own margins and text.
     public static func threadFragment(_ html: String, className: String) -> String {
-        let (css, fragment) = scopedParts(clean(html), className: className)
-        return css + "<div class=\"" + escape(className) + "\">" + fragment + "</div>"
+        let name = escape(className)
+        var body = clean(html), page = "", closing = "</div>"
+        func attributes(_ tag: String) -> (Range<String.Index>, String)? {
+            guard let range = body.range(of: "(?is)<" + tag + "\\b[^>]*>", options: .regularExpression) else { return nil }
+            return (range, String(body[range].dropFirst(tag.count + 1).dropLast()))
+        }
+        let root = attributes("html")?.1 ?? ""
+        if let (range, own) = attributes("body") {
+            page = own
+            var kept = own, classes = name
+            if let match = own.range(of: attributePattern("class"), options: .regularExpression) {
+                classes += " " + (attribute("class", in: own) ?? "")
+                kept.removeSubrange(match)
+            }
+            body.replaceSubrange(range, with: "<div data-jev-page class=\"" + classes.replacingOccurrences(of: "\"", with: "") + "\"" + kept + ">")
+            closing = ""
+        }
+        let (css, fragment) = scopedParts(body, className: className)
+        let opening = closing.isEmpty ? "" : "<div data-jev-page class=\"" + name + "\">"
+        return pageColours(root: root, body: page, className: name) + css
+            + "<div class=\"jev-sheet " + name + "\">" + opening + fragment + closing + "</div>"
+    }
+
+    private static func attributePattern(_ name: String) -> String {
+        "(?is)(?<![\\w-])" + name + "\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>\"']+)"
+    }
+
+    private static func attribute(_ name: String, in attributes: String) -> String? {
+        guard let range = attributes.range(of: attributePattern(name), options: .regularExpression),
+              let equals = attributes[range].firstIndex(of: "=") else { return nil }
+        return attributes[range][attributes.index(after: equals)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+    }
+
+    /// The page and text colours a document sets on its `html` or `body` tag, for its sheet. Only a
+    /// plain colour passes. With no weight of its own, the sender's style sheet still wins.
+    private static func pageColours(root: String, body: String, className: String) -> String {
+        let colour = "(#[0-9a-f]{3,8}|rgba?\\([0-9\\s.,%]+\\)|[a-z]+)(?=[\\s;!]|$)"
+        func styled(_ property: String, _ attributes: String) -> String? {
+            guard let style = attribute("style", in: attributes),
+                  let range = style.range(of: "(?i)(?<![\\w-])" + property + "\\s*:\\s*" + colour, options: .regularExpression),
+                  let colon = style[range].firstIndex(of: ":") else { return nil }
+            return style[range][style.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        func plain(_ name: String, _ attributes: String) -> String? {
+            guard let value = attribute(name, in: attributes), value.range(of: "(?i)^(#[0-9a-f]{3,8}|[a-z]+)$", options: .regularExpression) != nil else { return nil }
+            return value
+        }
+        var rules = ""
+        if let background = styled("background(?:-color)?", body) ?? plain("bgcolor", body) ?? styled("background(?:-color)?", root) {
+            rules += "background-color:" + background + ";"
+        }
+        if let text = plain("text", body) ?? styled("color", root) { rules += "color:" + text + ";" }
+        return rules.isEmpty ? "" : "<style>:where(." + className + "){" + rules + "}</style>"
     }
 
     private static func scopedParts(_ body: String, className: String) -> (String, String) {

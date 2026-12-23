@@ -41,6 +41,9 @@ public actor MailAccountSync {
     /// Last UID checked in a rotating large-folder pass. Keeping a UID rather than an array index
     /// means expunges do not force a full mailbox allocation or invalidate the next page.
     private var flagCursor: [Int64: UInt32] = [:]
+    /// The lowest UID whose reply headers were asked for, by mailbox. A message the server does
+    /// not answer for is asked about once per launch.
+    private var replyCursor: [Int64: UInt32] = [:]
     public private(set) var state: State = .starting
 
     public init(account: NativeMailAccount, store: NativeMailStore, policy: MailSyncPolicy = MailSyncPolicy(),
@@ -54,7 +57,7 @@ public actor MailAccountSync {
         gate = MailSignInGate(base: policy.signInWait)
         let imap = IMAPClient.Settings(server: account.imap, username: account.imapUsername)
         syncClient = IMAPClient(settings: imap, credential: credential, transport: transport, gate: gate)
-        actionClient = IMAPClient(settings: imap, credential: credential, transport: transport, gate: gate)
+        actionClient = IMAPClient(settings: imap, credential: credential, transport: transport, quietLimit: policy.quietLimit, gate: gate)
         idleClient = IMAPClient(settings: imap, credential: credential, transport: transport, gate: gate)
         smtp = SMTPClient(settings: .init(server: account.smtp, username: account.smtpUsername), credential: credential, transport: transport)
         self.changed = changed
@@ -181,12 +184,13 @@ public actor MailAccountSync {
             }
             if visible { await refreshServerCounts() }
             if gate.remaining == 0 { startIdleIfNeeded() }
+            let replies = try await readMissingReplies()
             let more = try await prefetchBodies()
             let offlineMore = try await runOfflineWork()
             await replayOfflineActions()
             await announce()
             if case .ready = state, !visible {} else { setState(.ready(Date())) }
-            return .done(more: more || offlineMore)
+            return .done(more: replies || more || offlineMore)
         } catch is CancellationError {
             return .cancelled
         } catch MailError.uidValidityChanged {
@@ -475,6 +479,23 @@ public actor MailAccountSync {
             try await store.upsert(fetched.compactMap(SyncedMessage.init(fetch:)), into: box.rowID, uidValidity: validity)
             await announce()
         }
+    }
+
+    /// The reply headers of messages stored before they were kept, one batch per step, inbox first.
+    private func readMissingReplies() async throws -> Bool {
+        for box in mailboxes.filter({ $0.role == .inbox }) + mailboxes.filter({ $0.role != .inbox }) {
+            guard let validity = box.uidValidity else { continue }
+            let size = max(1, min(max(policy.checkBatch, 1), await syncClient.messageLimit.map { max($0, 1) } ?? .max))
+            let uids = try await store.missingReplyIDs(in: box.rowID, below: replyCursor[box.rowID], limit: size)
+            guard let lowest = uids.last else { continue }
+            let fetched = try await syncClient.fetch(uids: IMAPSequenceSet(uids), items: SyncedMessage.replyItems, in: box.name, validity: validity)
+            try await store.setReplyIDs(fetched.compactMap(SyncedMessage.init(fetch:)).compactMap { message in
+                message.replyIDs.map { (message.uid, $0) }
+            }, in: box.rowID)
+            replyCursor[box.rowID] = lowest
+            return true
+        }
+        return false
     }
 
     /// Bodies of the newest inbox messages, one batch per step, so new mail opens at once.

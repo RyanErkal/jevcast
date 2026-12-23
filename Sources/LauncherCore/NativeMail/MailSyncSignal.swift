@@ -67,6 +67,10 @@ actor MailSyncSignal {
 public struct MailSyncPolicy: Sendable {
     /// The first wait after the server says it is too busy to sign in. It doubles, up to an hour.
     var signInWait: TimeInterval = 300
+    /// How long the connection for changes is trusted without an answer. See `IMAPClient.changing`.
+    var quietLimit: Duration = .seconds(20)
+    /// The most messages one move or flag command names.
+    static let changeBatch = 200
     /// Newest messages read in a mailbox never synced before.
     public var firstInbox = 500
     public var firstOther = 200

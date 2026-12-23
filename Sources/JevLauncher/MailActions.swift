@@ -143,6 +143,58 @@ enum MailActions {
         if let engine = try native(mailbox) { return try await engine.move(message.rowID, to: destination.rowID) }
         try await run(MailScripts.move, target(message, mailbox) + [destination.path])
     }
+    // MARK: Several messages
+
+    /// One message of a change to several, in the mailbox it is changed in.
+    typealias Item = (message: MailSummary, box: MailMailbox)
+
+    /// Jevcast accounts change the messages together, in as few server commands as possible; Apple
+    /// Mail's scripts change one at a time. Returns an error for each message that did not change.
+    private static func each(_ items: [Item], together: (NativeMailEngine, [Int64]) async -> [Int64: Error],
+                             one: (Item) async throws -> Void) async -> [Int64: Error] {
+        var failures: [Int64: Error] = [:], rows: [Int64] = [], engine: NativeMailEngine?
+        for item in items {
+            do {
+                if let found = try native(item.box) { engine = found; rows.append(item.message.rowID) } else { try await one(item) }
+            } catch { failures[item.message.rowID] = error }
+        }
+        if let engine { failures.merge(await together(engine, rows)) { first, _ in first } }
+        return failures
+    }
+
+    static func setRead(_ read: Bool, _ items: [Item]) async -> [Int64: Error] {
+        await each(items) { await $0.setRead($1, read) } one: { try await setRead(read, $0.message, in: $0.box) }
+    }
+    static func setFlagged(_ flagged: Bool, _ items: [Item]) async -> [Int64: Error] {
+        await each(items) { await $0.setFlagged($1, flagged) } one: { try await setFlagged(flagged, $0.message, in: $0.box) }
+    }
+    /// Moves messages to Trash. It never deletes for good.
+    static func delete(_ items: [Item]) async -> [Int64: Error] {
+        await each(items) { await $0.delete($1) } one: { try await delete($0.message, in: $0.box) }
+    }
+    /// Moves messages to a mailbox of their own account.
+    static func move(_ items: [Item], to destination: MailMailbox) async -> [Int64: Error] {
+        await each(items) { await $0.move($1, to: destination.rowID) } one: { try await move($0.message, from: $0.box, to: destination) }
+    }
+    /// Moves messages back together after a move made here. See `moveBack` for one.
+    static func moveBack(_ items: [(snapshot: MailBulkSnapshot, current: MailMailbox, original: MailMailbox)]) async -> [Int64: Error] {
+        var failures: [Int64: Error] = [:], moves: [NativeMailEngine.MoveBack] = [], engine: NativeMailEngine?
+        for item in items {
+            let row = item.snapshot.message.rowID
+            do {
+                guard let found = try native(item.current), item.current.accountID == item.original.accountID,
+                      let id = item.snapshot.expectedMessageID, !id.isEmpty else {
+                    try await moveBack(item.snapshot.message, messageID: item.snapshot.expectedMessageID, from: item.current, to: item.original)
+                    continue
+                }
+                engine = found
+                moves.append(.init(row: row, messageID: id, from: item.current.rowID, to: item.original.rowID))
+            } catch { failures[row] = error }
+        }
+        if let engine { failures.merge(await engine.moveBack(moves)) { first, _ in first } }
+        return failures
+    }
+
     /// Apple Mail gets the text without leading white space, so Mail's copy starts with `checkText`.
     static func reply(_ message: MailSummary, in mailbox: MailMailbox, text: String, all: Bool, accountID: String, address: String,
                       attachments: [OutgoingMessage.Attachment] = [], expectedMessageID: String? = nil) async throws {

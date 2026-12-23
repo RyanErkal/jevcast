@@ -77,17 +77,13 @@ extension MailModel {
         let boxes = mailboxes
         bulkWork = Task { @MainActor [weak self] in
             guard let self else { return }
-            var succeeded: [MailBulkSnapshot] = []
-            var failures: [MailBulkFailure] = []
+            var errors: [Int64: Error] = [:]
             for snapshot in reviewed {
-                do {
-                    try await self.verifyBulkSnapshot(snapshot, boxes: boxes)
-                    try await self.performBulk(operation, snapshot: snapshot, boxes: boxes)
-                    succeeded.append(snapshot)
-                } catch {
-                    failures.append(MailBulkFailure(snapshot: snapshot, reason: error.localizedDescription))
-                }
+                do { try await self.verifyBulkSnapshot(snapshot, boxes: boxes) } catch { errors[snapshot.message.rowID] = error }
             }
+            errors.merge(await self.performBulk(operation, on: reviewed.filter { errors[$0.message.rowID] == nil }, boxes: boxes)) { first, _ in first }
+            let succeeded = reviewed.filter { errors[$0.message.rowID] == nil }
+            let failures = reviewed.compactMap { snapshot in errors[snapshot.message.rowID].map { MailBulkFailure(snapshot: snapshot, reason: $0.localizedDescription) } }
             let result = MailBulkResult(operation: operation, reviewed: reviewed, succeeded: succeeded,
                                         failures: failures, undoable: succeeded)
             self.bulkResult = result
@@ -115,26 +111,39 @@ extension MailModel {
         }
     }
 
-    private func performBulk(_ operation: MailBulkOperation, snapshot: MailBulkSnapshot, boxes: [MailMailbox]) async throws {
-        guard let source = boxes.first(where: { $0.rowID == snapshot.sourceMailboxID }) else {
-            throw LauncherError("The reviewed mailbox is no longer available.")
+    /// Runs the operation on every snapshot, and returns an error for each message it did not change.
+    private func performBulk(_ operation: MailBulkOperation, on snapshots: [MailBulkSnapshot], boxes: [MailMailbox]) async -> [Int64: Error] {
+        var failures: [Int64: Error] = [:], items: [MailActions.Item] = [], groups: [Int64: (box: MailMailbox, items: [MailActions.Item])] = [:]
+        for snapshot in snapshots {
+            let row = snapshot.message.rowID
+            guard let source = boxes.first(where: { $0.rowID == snapshot.sourceMailboxID }) else {
+                failures[row] = LauncherError("The reviewed mailbox is no longer available."); continue
+            }
+            items.append((snapshot.message, source))
+            let destination: MailMailbox
+            switch operation {
+            case .archive:
+                guard let archive = MailMailbox.archive(for: source.accountID, in: boxes), archive.rowID != source.rowID else {
+                    failures[row] = LauncherError("This account has no Archive mailbox."); continue
+                }
+                destination = archive
+            case .move(let mailboxID):
+                guard let folder = boxes.first(where: { $0.rowID == mailboxID }), folder.accountID == source.accountID else {
+                    failures[row] = LauncherError("Messages move only within one account."); continue
+                }
+                destination = folder
+            case .markRead, .flag, .trash: continue
+            }
+            groups[destination.rowID, default: (destination, [])].items.append((snapshot.message, source))
         }
         switch operation {
-        case .markRead(let read): try await MailActions.setRead(read, snapshot.message, in: source)
-        case .flag(let flagged): try await MailActions.setFlagged(flagged, snapshot.message, in: source)
-        case .archive:
-            guard let destination = MailMailbox.archive(for: source.accountID, in: boxes), destination.rowID != source.rowID else {
-                throw LauncherError("This account has no Archive mailbox.")
-            }
-            try await MailActions.move(snapshot.message, from: source, to: destination)
-        case .move(let mailboxID):
-            guard let destination = boxes.first(where: { $0.rowID == mailboxID }), destination.accountID == source.accountID else {
-                throw LauncherError("Messages move only within one account.")
-            }
-            try await MailActions.move(snapshot.message, from: source, to: destination)
-        case .trash:
-            try await MailActions.delete(snapshot.message, in: source, permanently: false)
+        case .markRead(let read): failures.merge(await MailActions.setRead(read, items)) { first, _ in first }
+        case .flag(let flagged): failures.merge(await MailActions.setFlagged(flagged, items)) { first, _ in first }
+        case .trash: failures.merge(await MailActions.delete(items)) { first, _ in first }
+        case .archive, .move:
+            for group in groups.values { failures.merge(await MailActions.move(group.items, to: group.box)) { first, _ in first } }
         }
+        return failures
     }
 
     /// Reverses only successful actions from the exact previous result. A later source change
@@ -146,14 +155,10 @@ extension MailModel {
         let boxes = mailboxes
         bulkWork = Task { @MainActor [weak self] in
             guard let self else { return }
-            var restored = 0
-            var failed = 0
-            for snapshot in result.undoable.reversed() {
-                do {
-                    try await self.undoBulkItem(result.operation, snapshot: snapshot, boxes: boxes)
-                    restored += 1
-                } catch { failed += 1 }
-            }
+            let failures = await self.undoBulkItems(result.operation, result.undoable.reversed(), boxes: boxes)
+            let failed = failures.count
+            self.stopHiding(result.undoable.map(\.message.rowID).filter { failures[$0] == nil })
+            let restored = result.undoable.count - failed
             self.bulkBusy = false
             if record == nil || self.bulkResult == result { self.bulkUndoAvailable = false }
             self.banner = failed == 0 ? "Undid \(restored) message\(restored == 1 ? "" : "s")." : "Undid \(restored) messages; \(failed) could not be restored safely."
@@ -161,32 +166,44 @@ extension MailModel {
         }
     }
 
-    private func undoBulkItem(_ operation: MailBulkOperation, snapshot: MailBulkSnapshot, boxes: [MailMailbox]) async throws {
-        guard let source = boxes.first(where: { $0.rowID == snapshot.sourceMailboxID }) else { throw LauncherError("The original mailbox is unavailable.") }
-        switch operation {
-        case .markRead(let read):
-            if let back = Self.undoneState(read, was: snapshot.message.read) { try await MailActions.setRead(back, snapshot.message, in: source) }
-        case .flag(let flagged):
-            if let back = Self.undoneState(flagged, was: snapshot.message.flagged) { try await MailActions.setFlagged(back, snapshot.message, in: source) }
-        case .archive:
-            guard let destination = MailMailbox.archive(for: source.accountID, in: boxes) else { throw LauncherError("The Archive mailbox is unavailable.") }
-            try await moveBack(snapshot, from: destination, to: source)
-        case .move(let mailboxID):
-            guard let destination = boxes.first(where: { $0.rowID == mailboxID }) else { throw LauncherError("The destination mailbox is unavailable.") }
-            try await moveBack(snapshot, from: destination, to: source)
-        case .trash:
-            guard let destination = boxes.first(where: { $0.accountID == source.accountID && $0.role == .trash }) else { throw LauncherError("The Trash mailbox is unavailable.") }
-            try await moveBack(snapshot, from: destination, to: source)
+    private func undoBulkItems(_ operation: MailBulkOperation, _ snapshots: [MailBulkSnapshot], boxes: [MailMailbox]) async -> [Int64: Error] {
+        var failures: [Int64: Error] = [:], states: [Bool: [MailActions.Item]] = [:]
+        var moves: [(snapshot: MailBulkSnapshot, current: MailMailbox, original: MailMailbox)] = []
+        for snapshot in snapshots {
+            let row = snapshot.message.rowID
+            guard let source = boxes.first(where: { $0.rowID == snapshot.sourceMailboxID }) else {
+                failures[row] = LauncherError("The original mailbox is unavailable."); continue
+            }
+            let current: MailMailbox?
+            switch operation {
+            case .markRead(let read):
+                if let back = Self.undoneState(read, was: snapshot.message.read) { states[back, default: []].append((snapshot.message, source)) }
+                continue
+            case .flag(let flagged):
+                if let back = Self.undoneState(flagged, was: snapshot.message.flagged) { states[back, default: []].append((snapshot.message, source)) }
+                continue
+            case .archive: current = MailMailbox.archive(for: source.accountID, in: boxes)
+            case .move(let mailboxID): current = boxes.first { $0.rowID == mailboxID }
+            case .trash: current = boxes.first { $0.accountID == source.accountID && $0.role == .trash }
+            }
+            guard let current else { failures[row] = LauncherError("The mailbox the message moved to is unavailable."); continue }
+            moves.append((snapshot, current, source))
         }
+        for (value, items) in states {
+            if case .markRead = operation { failures.merge(await MailActions.setRead(value, items)) { first, _ in first } }
+            else { failures.merge(await MailActions.setFlagged(value, items)) { first, _ in first } }
+        }
+        if let moveBackAction {
+            for move in moves { do { try await moveBackAction(move.snapshot, move.current, move.original) } catch { failures[move.snapshot.message.rowID] = error } }
+        } else if !moves.isEmpty {
+            failures.merge(await MailActions.moveBack(moves)) { first, _ in first }
+        }
+        return failures
     }
 
     /// What Undo of a read or flag change sets on one message: the value it had before, or nil
     /// when the change did not change it, so a message that was already read stays read.
     nonisolated static func undoneState(_ applied: Bool, was previous: Bool) -> Bool? {
         applied == previous ? nil : previous
-    }
-
-    private func moveBack(_ snapshot: MailBulkSnapshot, from: MailMailbox, to: MailMailbox) async throws {
-        try await moveBackAction(snapshot, from, to)
     }
 }

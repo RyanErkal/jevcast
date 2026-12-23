@@ -7,7 +7,7 @@ import LauncherCore
 /// reply has one header line: the sender's initials, who, and a short date. In a long conversation
 /// the older replies that you have read start closed, as one line with the start of their text; a
 /// click opens one. The page sits on the reader's own surface and follows the Mac's light or dark
-/// appearance; an HTML message that brings its own colours shows on a light card.
+/// appearance; an HTML message that brings its own colours shows on a card of its page colour, white by default.
 enum MailThreadHTML {
     struct Entry {
         let message: MailSummary
@@ -47,8 +47,15 @@ enum MailThreadHTML {
         + ".jev-message:not([open])>summary .jev-snippet{display:block}"
         + ".jev-facts{display:flex;flex-wrap:wrap;gap:2px 16px;padding:0 18px 2px 50px}"
         + ".jev-body{padding:6px 18px 14px 50px}"
-        + ".jev-html{background:#fff;color:#202124;border-radius:10px;padding:12px}"
-        + ".jev-html.jev-simple{background:transparent;color:inherit;border-radius:0;padding:0}"
+        // A designed reply is a card. Its sheet fills the card with the sender's page colour, and
+        // the space inside belongs to the page, as in a browser, so no frame shows around it.
+        + ".jev-html{background:#fff;color:#202124;border-radius:10px;overflow:auto}"
+        + ".jev-html>.jev-sheet{display:block!important;margin:0!important;padding:0!important;border:0!important;"
+        + "width:auto!important;max-width:none!important;min-height:0!important;font-size:inherit!important}"
+        + ":where(.jev-html:not(.jev-simple) [data-jev-page]){padding:12px;box-sizing:border-box}"
+        // Without a doctype a table takes the document's text colour, not its card's.
+        + ":where(.jev-html table){color:inherit}"
+        + ".jev-html.jev-simple{background:transparent;color:inherit;border-radius:0;overflow:visible}"
         + ".jev-plain{font:14.5px/1.45 -apple-system,sans-serif;max-width:760px}"
         // Quoted text hides behind a small ••• pill below the reply.
         + ".jev-body blockquote[type=cite],.jev-body .gmail_quote,.jev-body .yahoo_quoted{display:none!important}"
@@ -75,7 +82,7 @@ enum MailThreadHTML {
     }
 
     /// True for HTML that is only text: no layout, images, or colors of its own. Such a message
-    /// follows the page's appearance. Any designed message keeps a white page, so it reads as sent.
+    /// follows the page's appearance. A designed message keeps its own page, white by default, so it reads as sent.
     static func isSimple(_ html: String) -> Bool {
         let text = html.lowercased()
         return !["<table", "<img", "<style", "<font", "bgcolor", "background", "color"].contains { text.contains($0) }

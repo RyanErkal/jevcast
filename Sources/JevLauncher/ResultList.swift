@@ -60,11 +60,7 @@ struct ResultList: NSViewRepresentable {
             return result.id + "\n" + result.title + "\n" + result.detail + String(result.isCurrent)
         }
         coordinator.updating = true
-        coordinator.rows = model.rows
-        if coordinator.signature != signature {
-            coordinator.signature = signature
-            table.reloadData()
-        }
+        coordinator.show(model.rows, signature: signature, in: table)
         let index = coordinator.index(of: model.selectedID)
         table.selectRowIndexes(index.map { IndexSet(integer: $0) } ?? [], byExtendingSelection: false)
         if let index, coordinator.lastSelectedID != model.selectedID, !coordinator.selectedByPointer {
@@ -89,6 +85,43 @@ struct ResultList: NSViewRepresentable {
         /// table does not scroll, and a scrolled list never snaps back.
         var selectedByPointer = false
         init(model: LauncherModel, actions: @escaping () -> Void) { self.model = model; self.actions = actions }
+        /// Shows `new` and changes only the rows that differ. A row of the same kind takes its new
+        /// text in place, so typing keeps the table's views instead of laying all of them out again.
+        func show(_ new: [LauncherRow], signature next: [String], in table: NSTableView) {
+            let old = rows, before = signature
+            rows = new
+            guard before != next else { return }
+            signature = next
+            let shared = min(before.count, next.count)
+            // Nothing to keep: the first results, or the table does not match what it last showed.
+            guard shared > 0, table.numberOfRows == before.count, old.count == before.count else { table.reloadData(); return }
+            var replaced = IndexSet(), resized = IndexSet()
+            for index in 0..<shared where before[index] != next[index] {
+                if old[index].height != new[index].height { resized.insert(index) }
+                if !fill(table.view(atColumn: 0, row: index, makeIfNecessary: false), with: new[index]) { replaced.insert(index) }
+            }
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                table.beginUpdates()
+                if before.count > shared { table.removeRows(at: IndexSet(shared..<before.count), withAnimation: []) }
+                if next.count > shared { table.insertRows(at: IndexSet(shared..<next.count), withAnimation: []) }
+                table.endUpdates()
+                if !resized.isEmpty { table.noteHeightOfRows(withIndexesChanged: resized) }
+            }
+            if !replaced.isEmpty { table.reloadData(forRowIndexes: replaced, columnIndexes: [0]) }
+        }
+        /// False when the row needs another kind of cell, or has none yet.
+        private func fill(_ view: NSView?, with row: LauncherRow) -> Bool {
+            switch row {
+            case .section(let group):
+                guard let cell = view as? SectionCell else { return false }
+                cell.configure(group.title)
+            case .result(let result):
+                guard let cell = view as? ResultCell, cell.twoLine == result.isTwoLine else { return false }
+                cell.configure(result)
+            }
+            return true
+        }
         func result(at row: Int) -> LauncherResult? { rows.indices.contains(row) ? rows[row].result : nil }
         func index(of id: String?) -> Int? {
             guard let id else { return nil }
@@ -114,7 +147,12 @@ struct ResultList: NSViewRepresentable {
                 return cell
             }
         }
-        func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { ResultRowView() }
+        func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+            let id = NSUserInterfaceItemIdentifier("result-row")
+            let view = tableView.makeView(withIdentifier: id, owner: self) as? ResultRowView ?? ResultRowView()
+            view.identifier = id
+            return view
+        }
         func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { result(at: row)?.isCurrent ?? false }
         func tableViewSelectionDidChange(_ notification: Notification) {
             guard !updating, let table, let result = result(at: table.selectedRow) else { return }
@@ -208,7 +246,7 @@ private final class ResultCell: NSTableCellView {
     private let icon = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let detailLabel = NSTextField(labelWithString: "")
-    private let twoLine: Bool
+    let twoLine: Bool
     private var representedID = ""
     private var isStale = false
     private var showsSymbol = true
@@ -285,8 +323,9 @@ private final class ResultCell: NSTableCellView {
         titleLabel.stringValue = result.title
         detailLabel.stringValue = result.detail
         detailLabel.isHidden = result.detail.isEmpty
-        showsSymbol = true
-        icon.image = NSImage(systemSymbolName: result.symbol, accessibilityDescription: nil)?
+        let known = result.path.flatMap(IconCache.shared.cached)
+        showsSymbol = known == nil
+        icon.image = known ?? NSImage(systemSymbolName: result.symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: LauncherMetrics.symbolPointSize, weight: .regular))
         setAccessibilityElement(true)
         setAccessibilityLabel(result.detail.isEmpty ? result.title : result.title + ", " + result.detail)
@@ -295,7 +334,7 @@ private final class ResultCell: NSTableCellView {
         setAccessibilityHelp(result.help)
         // A Jev badge leads the accessory, so its end truncates and the badge stays whole.
         detailLabel.lineBreakMode = twoLine || result.help != nil ? .byTruncatingTail : .byTruncatingMiddle
-        if let path = result.path {
+        if known == nil, let path = result.path {
             IconCache.shared.load(path) { [weak self] image in
                 guard let self, self.representedID == result.id else { return }
                 self.showsSymbol = false
@@ -316,8 +355,8 @@ private final class IconCache: @unchecked Sendable {
         return cache
     }()
     private let queue = DispatchQueue(label: "JevLauncher.icons", qos: .utility)
+    func cached(_ path: String) -> NSImage? { cache.object(forKey: path as NSString) }
     func load(_ path: String, completion: @escaping (NSImage) -> Void) {
-        if let image = cache.object(forKey: path as NSString) { completion(image); return }
         queue.async { [self] in
             let image = NSWorkspace.shared.icon(forFile: path)
             image.size = NSSize(width: LauncherMetrics.iconSize, height: LauncherMetrics.iconSize)

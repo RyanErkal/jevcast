@@ -44,6 +44,10 @@ public actor IMAPClient {
     /// and a server such as Yahoo shows every message, not only the newest thousand.
     public private(set) var uidOnly = false
     var selected: MailboxInfo?
+    /// When the server last sent anything on this connection. The clock runs while the Mac sleeps.
+    private var heardAt = ContinuousClock.now
+    /// How long a quiet connection is trusted. Routers and servers drop idle ones without a word.
+    private let quietLimit: Duration
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
@@ -53,8 +57,9 @@ public actor IMAPClient {
     }
 
     init(settings: Settings, credential: @escaping @Sendable () async throws -> MailCredential,
-         transport: @escaping TransportFactory, readTimeout: TimeInterval = 60, gate: MailSignInGate?) {
+         transport: @escaping TransportFactory, readTimeout: TimeInterval = 60, quietLimit: Duration = .seconds(20), gate: MailSignInGate?) {
         self.gate = gate
+        self.quietLimit = quietLimit
         self.settings = settings
         self.credential = credential
         self.makeTransport = transport
@@ -93,6 +98,36 @@ public actor IMAPClient {
             try await connect()
             return try await body()
         }
+    }
+
+    /// Runs `change`, which must not run twice, in `mailbox`. The connection is first known to
+    /// answer: a quiet one is asked with NOOP, and a dead one is opened again. Only those steps are
+    /// repeated. An error before `change` started is `changeNotSent`, so the change can wait.
+    func changing<T>(_ mailbox: String, validity: UInt32?, _ change: () async throws -> T) async throws -> T {
+        await acquire()
+        defer { release() }
+        try Task.checkCancellation()
+        let reused = transport != nil
+        do {
+            do { try await prepare(mailbox, validity: validity) } catch let error where reused && Self.lostConnection(error) {
+                disconnect()
+                try await prepare(mailbox, validity: validity)
+            }
+        } catch let error where Self.lostConnection(error) {
+            throw MailError.changeNotSent(error is CancellationError ? "" : error.localizedDescription)
+        }
+        return try await change()
+    }
+
+    private func prepare(_ mailbox: String, validity: UInt32?) async throws {
+        if transport == nil { try await connect() }
+        else if heardAt.duration(to: .now) >= quietLimit { _ = try await execute(IMAPCommand("NOOP"), timeout: min(10, readTimeout)) }
+        try await ensureSelected(mailbox, validity: validity)
+    }
+
+    /// `drop` closes the transport, which a waiting read reports as a cancellation.
+    private static func lostConnection(_ error: Error) -> Bool {
+        isConnectionError(error) || (error is CancellationError && !Task.isCancelled)
     }
 
     static func isConnectionError(_ error: Error) -> Bool {
@@ -216,7 +251,7 @@ public actor IMAPClient {
 
     /// Writes `command` and reads until its tagged reply. `onContinuation` answers a "+" that is
     /// not a literal go-ahead, as AUTHENTICATE needs; nil cancels the exchange.
-    func execute(_ command: IMAPCommand, onContinuation: ((String) -> Data?)? = nil) async throws -> Reply {
+    func execute(_ command: IMAPCommand, timeout: TimeInterval? = nil, onContinuation: ((String) -> Data?)? = nil) async throws -> Reply {
         guard let transport else { throw MailTransportError.closed }
         tagNumber += 1
         let tag = "J\(tagNumber)"
@@ -227,7 +262,7 @@ public actor IMAPClient {
             try await transport.write(first.data)
             var waiting = first.waitsForContinuation
             while true {
-                switch try await next() {
+                switch try await next(timeout: timeout) {
                 case .continuation(let text):
                     if waiting, let segment = segments.popFirst() {
                         try await transport.write(segment.data)
@@ -288,6 +323,7 @@ public actor IMAPClient {
             }
             guard let transport else { throw MailTransportError.closed }
             framer.append(try await transport.read(timeout: timeout ?? readTimeout))
+            heardAt = .now
         }
     }
 }

@@ -219,13 +219,36 @@ final class SearchRegressionTests: XCTestCase {
         var closes = 0
         model.onClose = { _ in closes += 1 }
         model.execute()
+        XCTAssertEqual(closes, 1, "The launcher closes at once, not when macOS has started the app")
         XCTAssertEqual(model.preferences.frecency.score(id), 0)
         model.updateQuery("settings", typed: true)
         launcher.finish(.success(()))
         XCTAssertEqual(model.preferences.learned.lookup("nightly"), id)
         XCTAssertNil(model.preferences.learned.lookup("settings"))
         XCTAssertEqual(model.preferences.frecency.learned(for: "nightly")?.id, id)
-        XCTAssertEqual(closes, 0, "A late app launch must not close a new query")
+        XCTAssertEqual(closes, 1, "A late app launch must not close a new query")
+    }
+
+    func testALaunchThatEndsAfterTheLauncherClosedStillCountsAndReports() async throws {
+        let model = try await makeModel(); defer { model.end() }
+        let launcher = HeldApplicationLauncher()
+        model.applicationLauncher = launcher
+        // The app's own handler ends the session when the launcher closes.
+        model.onClose = { [weak model] _ in model?.end() }
+        var failures: [String] = []
+        model.onFailure = { failures.append($0) }
+        model.updateQuery("nightly", typed: true)
+        model.aiStatus = "No clear AI match"
+        let id = try XCTUnwrap(model.selectedID)
+        model.execute()
+        XCTAssertFalse(model.visible)
+        launcher.finish(.success(()))
+        XCTAssertEqual(model.preferences.learned.lookup("nightly"), id)
+        model.begin()
+        model.updateQuery("nightly", typed: true)
+        model.execute()
+        launcher.finish(.failure(LauncherError("Fixture launch failure")))
+        XCTAssertEqual(failures, ["Fixture launch failure"], "The launcher comes back to say why")
     }
 
     func testAppLaunchDoesNotReportIntoANewerSession() async throws {

@@ -17,6 +17,11 @@ final class AppCatalogue: ObservableObject {
     @Published private(set) var scanning = false
     private(set) var runningApplications: [NSRunningApplication] = []
     private(set) var runningPaths: Set<String> = []
+    /// The other running apps by name, for a query such as "safari left half". macOS answers for each
+    /// property of a running app from another process, so they are read when an app starts or ends, not
+    /// at every key.
+    struct RunningApp { let app: NSRunningApplication; let name: String; let path: String? }
+    private(set) var runningNames: [RunningApp] = []
 
     private var task: Task<Void, Never>?
     private let rescan = CatalogueDebouncer(delay: .seconds(1))
@@ -47,7 +52,10 @@ final class AppCatalogue: ObservableObject {
 
     private func updateRunningApps() {
         runningApplications = NSWorkspace.shared.runningApplications
-        runningPaths = Set(runningApplications.compactMap { $0.bundleURL?.path })
+        let own = getpid()
+        let found = runningApplications.map { (pid: $0.processIdentifier, app: RunningApp(app: $0, name: $0.localizedName ?? "", path: $0.bundleURL?.path)) }
+        runningPaths = Set(found.compactMap(\.app.path))
+        runningNames = found.filter { $0.pid != own }.map(\.app)
     }
 
     func refresh(extra: [String]) {

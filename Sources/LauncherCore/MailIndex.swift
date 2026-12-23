@@ -19,27 +19,32 @@ public struct MailMailbox: Equatable, Sendable, Identifiable, Hashable {
         self.rowID = rowID; self.url = url; self.unread = unread; self.total = total; self.serverRole = serverRole
         self.serverTotal = serverTotal; self.serverUnread = serverUnread
         self.syncComplete = syncComplete; self.initialized = initialized
+        // Every list and sidebar redraw asks for these, so the URL is taken apart once.
+        accountID = URL(string: url)?.host ?? ""
+        encodedPathComponents = Self.encodedPath(url)
+        pathComponents = encodedPathComponents.map { $0.removingPercentEncoding ?? $0 }
+        path = pathComponents.joined(separator: "/")
+        role = serverRole ?? Self.role(name: pathComponents.last ?? path, path: path)
     }
     public var id: Int64 { rowID }
 
     /// The account's ID: the URL host, which is also the folder name under `~/Library/Mail/V…`.
-    public var accountID: String { URL(string: url)?.host ?? "" }
+    public let accountID: String
     /// The path Mail's AppleScript uses for the mailbox, such as "INBOX" or "[Gmail]/All Mail".
     /// A URL with an empty host, such as `local:///Inbox`, still has its path.
-    public var path: String {
-        pathComponents.joined(separator: "/")
-    }
-    public var encodedPathComponents: [String] {
+    public let path: String
+    public let encodedPathComponents: [String]
+    private static func encodedPath(_ url: String) -> [String] {
         let raw = url.components(separatedBy: "://").dropFirst().joined(separator: "://")
         let afterHost = raw.firstIndex(of: "/").map { String(raw[raw.index(after: $0)...]) } ?? ""
         return afterHost.split(separator: "/").map(String.init)
     }
-    public var pathComponents: [String] { encodedPathComponents.map { $0.removingPercentEncoding ?? $0 } }
+    public let pathComponents: [String]
     public var name: String { pathComponents.last ?? path }
 
     public enum Role: String, Codable, Sendable { case inbox, sent, drafts, archive, trash, junk, other }
-    public var role: Role {
-        if let serverRole { return serverRole }
+    public let role: Role
+    private static func role(name: String, path: String) -> Role {
         let lower = name.lowercased(), full = path.lowercased()
         // Only a top-level Inbox is the inbox, in any case: "INBOX" (IMAP, iCloud, Gmail),
         // "Inbox" (Exchange, Outlook, Yahoo, On My Mac). "Old/Inbox" is an ordinary folder.
@@ -99,6 +104,10 @@ public struct MailSummary: Codable, Equatable, Sendable, Identifiable, Hashable 
     public let messageKey: String
     /// Gmail's label mailboxes for this row, such as its Inbox. The row itself lives in All Mail (`mailbox`).
     public var labels: [Int64] = []
+    /// The Message-ID header, and the messages this one replies to: empty when it is not a reply,
+    /// nil when the index does not say.
+    public var headerMessageID: String?
+    public var replyIDs: [String]?
     public init(rowID: Int64, mailbox: Int64, subject: String, senderName: String, senderAddress: String, snippet: String,
                 date: Date, read: Bool, flagged: Bool, conversation: Int64, messageKey: String? = nil) {
         self.rowID = rowID; self.mailbox = mailbox; self.subject = subject; self.senderName = senderName; self.senderAddress = senderAddress

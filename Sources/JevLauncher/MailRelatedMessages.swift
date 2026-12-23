@@ -21,9 +21,14 @@ extension MailStore {
                 AND m.mailbox IN (\(scope.map { _ in "?" }.joined(separator: ",")))
                 ORDER BY m.date_received DESC, m.ROWID DESC LIMIT 500
                 """
-            var seen: Set<String> = []
             let rows = try db.rows(sql, [.int(origin.conversation)] + scope.map { .int($0) })
-            return summaries(rows).filter { seen.insert($0.messageKey).inserted }
+            // The provider's thread can hold separate messages, so keep the conversation the list shows.
+            let found = summaries(rows)
+            let thread = MailConversationGrouping.group(found.contains { $0.rowID == origin.rowID } ? found : found + [origin], accountID: { _ in accountID })
+                .first { $0.messages.contains { $0.summary.rowID == origin.rowID } }
+            let members = Set(thread?.messages.map(\.summary.rowID) ?? [])
+            var seen: Set<String> = []
+            return found.filter { members.contains($0.rowID) && seen.insert($0.messageKey).inserted }
         }
     }
 }

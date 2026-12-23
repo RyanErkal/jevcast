@@ -1,7 +1,7 @@
 import AppKit
 import LauncherCore
 
-struct MailSendingIdentity: Identifiable, Equatable {
+struct MailSendingIdentity: Identifiable, Equatable, Sendable {
     let accountID: String
     let address: String
     let name: String
@@ -97,7 +97,7 @@ extension MailModel {
             do {
                 let identities = try await MailSendingIdentity.load(backend: backend)
                 guard let self, backend == MailBackend.current else { return }
-                self.senders = identities
+                if self.senders != identities { self.senders = identities }
                 if var draft = self.draft, draft.fromAccountID == nil {
                     // Filled in by Jevcast before you changed anything: it still counts as untouched.
                     let untouched = draft.isUntouched

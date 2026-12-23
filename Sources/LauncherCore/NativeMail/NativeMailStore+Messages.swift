@@ -71,15 +71,17 @@ extension NativeMailStore {
                 senders[senderKey] = sender
                 try db.run("""
                     INSERT INTO messages (message_id, global_message_id, sender, subject_prefix, subject, date_received, mailbox,
-                        read, flagged, deleted, size, conversation_id, remote_uid, answered, header_message_id, bulk)
-                    VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        read, flagged, deleted, size, conversation_id, remote_uid, answered, header_message_id, bulk, reply_ids)
+                    VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(mailbox, remote_uid) DO UPDATE SET read = excluded.read, flagged = excluded.flagged,
-                        answered = excluded.answered, deleted = CASE WHEN pending_hide = 1 THEN 1 ELSE excluded.deleted END
+                        answered = excluded.answered, deleted = CASE WHEN pending_hide = 1 THEN 1 ELSE excluded.deleted END,
+                        reply_ids = COALESCE(excluded.reply_ids, reply_ids)
                     """, [.int(message.messageKey), .int(message.globalKey != 0 ? message.globalKey : message.messageKey), .int(sender),
                           .int(subject), .int(Int64(message.date.timeIntervalSince1970)), .int(mailbox),
                           .int(message.read ? 1 : 0), .int(message.flagged ? 1 : 0), .int(message.deleted ? 1 : 0), .int(message.size),
                           message.conversation != 0 ? .int(message.conversation) : .null, .int(Int64(message.uid)),
-                          .int(message.answered ? 1 : 0), message.messageID.map { .text($0) } ?? .null, .int(message.bulk ? 1 : 0)])
+                          .int(message.answered ? 1 : 0), message.messageID.map { .text($0) } ?? .null, .int(message.bulk ? 1 : 0),
+                          message.replyIDs.map { .text($0.joined(separator: " ")) } ?? .null])
                 if let rowID = try db.rows("SELECT ROWID FROM messages WHERE mailbox = ? AND remote_uid = ?", [.int(mailbox), .int(Int64(message.uid))]).first?.first?.int {
                     try updateSearchIndex(rowID)
                 }
@@ -87,6 +89,23 @@ extension NativeMailStore {
             if accepted { try refreshCounts(mailbox) }
         }
         if accepted { touched() }
+    }
+
+    /// Messages whose reply headers were never read, newest first, below `ceiling`.
+    func missingReplyIDs(in mailbox: Int64, below ceiling: UInt32?, limit: Int) throws -> [UInt32] {
+        try db.rows("SELECT remote_uid FROM messages WHERE mailbox = ? AND reply_ids IS NULL AND remote_uid < ? ORDER BY remote_uid DESC LIMIT ?",
+                    [.int(mailbox), .int(ceiling.map(Int64.init) ?? .max), .int(Int64(limit))]).compactMap { $0.first?.int.flatMap(UInt32.init(exactly:)) }
+    }
+
+    func setReplyIDs(_ replies: [(uid: UInt32, ids: [String])], in mailbox: Int64) throws {
+        guard !replies.isEmpty else { return }
+        try db.transaction {
+            for reply in replies {
+                try db.run("UPDATE messages SET reply_ids = ? WHERE mailbox = ? AND remote_uid = ?",
+                           [.text(reply.ids.joined(separator: " ")), .int(mailbox), .int(Int64(reply.uid))])
+            }
+        }
+        touched()
     }
 
     private func intern(subject: String) throws -> Int64 {
@@ -104,19 +123,23 @@ extension NativeMailStore {
     /// Flag changes the server reported. A message waiting to leave stays hidden.
     public func updateFlags(_ changes: [(uid: UInt32, flags: [String])], in mailbox: Int64) throws {
         guard !changes.isEmpty else { return }
+        var changed = false
         try db.transaction {
             for change in changes {
                 var message = SyncedMessage(uid: change.uid, date: Date())
                 message.apply(flags: change.flags)
                 try db.run("""
-                    UPDATE messages SET read = ?, flagged = ?, answered = ?, deleted = CASE WHEN pending_hide = 1 THEN 1 ELSE ? END
-                    WHERE mailbox = ? AND remote_uid = ?
+                    UPDATE messages SET read = ?1, flagged = ?2, answered = ?3, deleted = CASE WHEN pending_hide = 1 THEN 1 ELSE ?4 END
+                    WHERE mailbox = ?5 AND remote_uid = ?6 AND (read IS NOT ?1 OR flagged IS NOT ?2 OR answered IS NOT ?3
+                        OR deleted IS NOT CASE WHEN pending_hide = 1 THEN 1 ELSE ?4 END)
                     """, [.int(message.read ? 1 : 0), .int(message.flagged ? 1 : 0), .int(message.answered ? 1 : 0),
                           .int(message.deleted ? 1 : 0), .int(mailbox), .int(Int64(change.uid))])
+                if db.changes > 0 { changed = true }
             }
-            try refreshCounts(mailbox)
+            if changed { try refreshCounts(mailbox) }
         }
-        touched()
+        // A server without CONDSTORE sends every flag at each check; most are the ones stored here.
+        if changed { touched() }
     }
 
     /// Drops messages the server no longer has, with their bodies. `removedHere` means Jevcast just
@@ -186,27 +209,98 @@ extension NativeMailStore {
     /// Changes read or flagged status here at once, before the server hears of it. A read change
     /// moves the server's unread count with it.
     public func setLocal(_ rowID: Int64, read: Bool? = nil, flagged: Bool? = nil) throws {
-        let before = try state(rowID)
-        if let read { try db.run("UPDATE messages SET read = ? WHERE ROWID = ?", [.int(read ? 1 : 0), .int(rowID)]) }
-        if let flagged { try db.run("UPDATE messages SET flagged = ? WHERE ROWID = ?", [.int(flagged ? 1 : 0), .int(rowID)]) }
-        touched()
-        guard let before else { return }
-        if let read, !before.hidden, before.read != read { try adjustServerCounts(before.mailbox, total: 0, unread: read ? -1 : 1) }
-        try refreshCounts(before.mailbox)
+        try setLocal([rowID], read: read, flagged: flagged)
     }
 
-    /// Hides a message that is being moved or deleted, and shows it again if that fails. The
-    /// server's counts for its mailbox move with it.
-    public func setHidden(_ rowID: Int64, _ hidden: Bool) throws {
-        let before = try state(rowID)
-        try db.run("UPDATE messages SET pending_hide = ?, deleted = ? WHERE ROWID = ?", [.int(hidden ? 1 : 0), .int(hidden ? 1 : 0), .int(rowID)])
-        touched()
-        guard let before else { return }
-        if before.hidden != hidden {
-            let step = hidden ? -1 : 1
-            try adjustServerCounts(before.mailbox, total: step, unread: before.read ? 0 : step)
+    /// Several messages in one transaction, with one recount per mailbox.
+    public func setLocal(_ rowIDs: [Int64], read: Bool? = nil, flagged: Bool? = nil) throws {
+        guard !rowIDs.isEmpty else { return }
+        try db.transaction {
+            var unread: [Int64: Int] = [:]
+            for rowID in rowIDs {
+                let before = try state(rowID)
+                if let read { try db.run("UPDATE messages SET read = ? WHERE ROWID = ?", [.int(read ? 1 : 0), .int(rowID)]) }
+                if let flagged { try db.run("UPDATE messages SET flagged = ? WHERE ROWID = ?", [.int(flagged ? 1 : 0), .int(rowID)]) }
+                guard let before else { continue }
+                unread[before.mailbox, default: 0] += read.map { !before.hidden && before.read != $0 ? ($0 ? -1 : 1) : 0 } ?? 0
+            }
+            for (mailbox, step) in unread {
+                try adjustServerCounts(mailbox, total: 0, unread: step)
+                try refreshCounts(mailbox)
+            }
         }
-        try refreshCounts(before.mailbox)
+        touched()
+    }
+
+    /// Hides messages that are being moved or deleted, and shows them again if that fails. The
+    /// server's counts for their mailboxes move with them.
+    public func setHidden(_ rowID: Int64, _ hidden: Bool) throws { try setHidden([rowID], hidden) }
+
+    public func setHidden(_ rowIDs: [Int64], _ hidden: Bool) throws {
+        guard !rowIDs.isEmpty else { return }
+        try db.transaction {
+            var steps: [Int64: (total: Int, unread: Int)] = [:]
+            for rowID in rowIDs {
+                let before = try state(rowID)
+                try db.run("UPDATE messages SET pending_hide = ?1, deleted = ?1 WHERE ROWID = ?2", [.int(hidden ? 1 : 0), .int(rowID)])
+                guard let before else { continue }
+                let step = before.hidden == hidden ? 0 : hidden ? -1 : 1
+                let old = steps[before.mailbox] ?? (0, 0)
+                steps[before.mailbox] = (old.total + step, old.unread + (before.read ? 0 : step))
+            }
+            for (mailbox, step) in steps {
+                try adjustServerCounts(mailbox, total: step.total, unread: step.unread)
+                try refreshCounts(mailbox)
+            }
+        }
+        touched()
+    }
+
+    /// Finishes a move the server made: the messages leave `mailbox`. Where the server said their
+    /// new UIDs, each is filed in `destination` with its body and search text, so opening it there
+    /// downloads nothing. The next sync of `destination` finds it already stored.
+    public func finishMove(uids: [UInt32], from mailbox: Int64, uidValidity: UInt32?, to destination: Int64, copied: IMAPCopiedUIDs?) throws {
+        if let copied, let source = try self.mailbox(mailbox), let target = try self.mailbox(destination),
+           target.uidValidity ?? copied.validity == copied.validity, uidValidity == nil || source.uidValidity == uidValidity {
+            // Bodies are files, so they move only once the rows that point to them are saved.
+            var files: [(row: Int64, from: URL, to: URL)] = []
+            try db.transaction {
+                if target.uidValidity == nil { try setUIDValidity(destination, copied.validity) }
+                for uid in uids {
+                    guard let new = copied.uids[uid], let old = try rowID(uid: uid, in: mailbox),
+                          let filed = try file(old, in: destination, uid: new) else { continue }
+                    files.append((filed, bodyURL(old, mailboxRowID: mailbox, url: source.url), bodyURL(filed, mailboxRowID: destination, url: target.url)))
+                }
+                try refreshCounts(destination)
+            }
+            for file in files where FileManager.default.fileExists(atPath: file.from.path) {
+                try? FileManager.default.createDirectory(at: file.to.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                do { try FileManager.default.moveItem(at: file.from, to: file.to) }
+                catch { try db.run("UPDATE messages SET has_body = 0 WHERE ROWID = ?", [.int(file.row)]) }
+            }
+        }
+        try remove(uids: uids, from: mailbox, protectFromStaleSync: true, uidValidity: uidValidity)
+    }
+
+    /// A row for message `old` in another mailbox, with its text and body mark. A row already there,
+    /// as in Gmail's All Mail, gets the body only when it has none. Nil when nothing was handed over.
+    private func file(_ old: Int64, in mailbox: Int64, uid: UInt32) throws -> Int64? {
+        let columns = "message_id, global_message_id, sender, subject_prefix, subject, date_received, read, flagged, size, conversation_id, answered, header_message_id, bulk, priority, reply_ids"
+        try db.run("""
+            INSERT INTO messages (mailbox, remote_uid, \(columns)) SELECT ?, ?, \(columns) FROM messages WHERE ROWID = ?
+            ON CONFLICT(mailbox, remote_uid) DO NOTHING
+            """, [.int(mailbox), .int(Int64(uid)), .int(old)])
+        let added = db.changes > 0
+        guard let new = try rowID(uid: uid, in: mailbox), new != old else { return nil }
+        if !added { guard try hasBody(old), try !hasBody(new) else { return nil } }
+        try db.run("DELETE FROM summaries WHERE ROWID = (SELECT summary FROM messages WHERE ROWID = ?)", [.int(new)])
+        try db.run("UPDATE messages SET (summary, has_body) = (SELECT summary, has_body FROM messages WHERE ROWID = ?) WHERE ROWID = ?", [.int(old), .int(new)])
+        try db.run("UPDATE messages SET summary = NULL, has_body = 0 WHERE ROWID = ?", [.int(old)])
+        try db.run("DELETE FROM message_body_text WHERE message_rowid = ? AND EXISTS (SELECT 1 FROM message_body_text WHERE message_rowid = ?)", [.int(new), .int(old)])
+        try db.run("UPDATE message_body_text SET message_rowid = ? WHERE message_rowid = ?", [.int(new), .int(old)])
+        try db.run("UPDATE OR REPLACE message_search_details SET message_rowid = ? WHERE message_rowid = ?", [.int(new), .int(old)])
+        try updateSearchIndex(new)
+        return new
     }
 
     private func state(_ rowID: Int64) throws -> (mailbox: Int64, read: Bool, hidden: Bool)? {
@@ -231,6 +325,11 @@ extension NativeMailStore {
 
     private func removeBody(_ rowID: Int64, mailboxRowID: Int64, url: String) {
         try? FileManager.default.removeItem(at: bodyURL(rowID, mailboxRowID: mailboxRowID, url: url))
+    }
+
+    /// The message's size on the server, or 0 when it is not known.
+    func size(of rowID: Int64) throws -> Int64 {
+        try db.rows("SELECT size FROM messages WHERE ROWID = ?", [.int(rowID)]).first?.first?.int ?? 0
     }
 
     public func hasBody(_ rowID: Int64) throws -> Bool {

@@ -18,6 +18,8 @@ final class FakeIMAPServer: @unchecked Sendable {
     var password = "app-password"
     /// Answers every sign-in with this NO text, such as "[UNAVAILABLE] Try again later".
     var signInRefusal: String?
+    /// Like Gmail: every message is in this conversation. Needs the X-GM-EXT-1 capability.
+    var gmailThread: UInt64?
     var modSeq: UInt64 = 100
     /// Like Yahoo: without UIDONLY a mailbox shows only its newest this-many messages.
     var visibleLimit: Int?
@@ -44,7 +46,8 @@ final class FakeIMAPServer: @unchecked Sendable {
 
     func connect() -> FakeIMAPTransport {
         let transport = FakeIMAPTransport(server: self)
-        lock.withLock { connections += 1; live.append(WeakTransport(transport: transport)) }
+        let refused = lock.withLock { connections += 1; live.append(WeakTransport(transport: transport)); return unreachable }
+        if refused { transport.close() }
         return transport
     }
 
@@ -53,12 +56,12 @@ final class FakeIMAPServer: @unchecked Sendable {
     /// Adds a message as if it arrived, and tells IDLE connections.
     @discardableResult
     func deliver(to name: String, subject: String, from: String = "Sam <sam@example.com>", body: String = "Hello",
-                 flags: Set<String> = [], date: Date = Date(timeIntervalSince1970: 1_790_000_000), messageID: String? = nil) -> UInt32 {
+                 flags: Set<String> = [], date: Date = Date(timeIntervalSince1970: 1_790_000_000), messageID: String? = nil, inReplyTo: String? = nil) -> UInt32 {
         let raw = """
         From: \(from)\r
         To: me@example.com\r
         Subject: \(subject)\r
-        Message-ID: \(messageID ?? "<\(UUID().uuidString)@example.com>")\r
+        Message-ID: \(messageID ?? "<\(UUID().uuidString)@example.com>")\r\(inReplyTo.map { "\nIn-Reply-To: " + $0 + "\r" } ?? "")
         Date: Tue, 29 Sep 2026 06:00:00 +0000\r
         Content-Type: text/plain; charset=utf-8\r
         \r
@@ -104,6 +107,13 @@ final class FakeIMAPServer: @unchecked Sendable {
 
     /// Leaves a gap in a mailbox's UIDs, as deleted and moved mail does on a real server.
     func skipUIDs(_ count: UInt32, in name: String) { lock.withLock { mailbox(name)!.nextUID += count } }
+
+    /// Refuses new connections, as with no network.
+    var unreachable = false
+    /// Closes the connection when a move arrives, before any answer.
+    var dropsMoves = false
+    /// Closes every connection without a word, as a router does with an idle one.
+    func dropConnections() { for transport in lock.withLock({ live.compactMap(\.transport) }) { transport.close() } }
 
     func record(_ name: String) { log.append(name) }
     func recordSearch(_ criteria: String, refused: Bool) { searches.append(criteria); if refused { refusedSearches += 1 } }
@@ -162,8 +172,8 @@ final class FakeIMAPTransport: MailTransport, @unchecked Sendable {
     func read(timeout: TimeInterval) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             let ready: Data? = lock.withLock {
-                if !output.isEmpty { defer { output = [] }; return Data(output) }
                 if closed { return nil }
+                if !output.isEmpty { defer { output = [] }; return Data(output) }
                 readers.append(continuation)
                 return Data()
             }
@@ -328,6 +338,13 @@ final class FakeIMAPTransport: MailTransport, @unchecked Sendable {
                 let needle = text.lowercased()
                 candidates.removeAll { !String(decoding: $0.raw, as: UTF8.self).lowercased().contains(needle) }
             }
+            let headers = args.indices.filter { args[$0].text?.uppercased() == "HEADER" && $0 + 2 < args.count }.compactMap { args[$0 + 2].text }
+            if !headers.isEmpty {
+                candidates.removeAll { message in
+                    let header = String(decoding: MIMEMessage.splitHeaders(message.raw).0, as: UTF8.self)
+                    return !headers.contains { header.contains($0) }
+                }
+            }
             var found = candidates.map(\.uid)
             if let index = args.firstIndex(where: { $0.text?.uppercased() == "UID" }), index + 1 < args.count, let set = args[index + 1].text {
                 let requested = Set(uids(set, in: box))
@@ -363,6 +380,7 @@ final class FakeIMAPTransport: MailTransport, @unchecked Sendable {
                 var parts = ["UID \(message.uid)", "FLAGS (\(message.flags.sorted().joined(separator: " ")))"]
                 if itemText.contains("INTERNALDATE") { parts.append("INTERNALDATE \"\(IMAPDate.format(message.date))\"") }
                 if itemText.contains("RFC822.SIZE") { parts.append("RFC822.SIZE \(message.raw.count)") }
+                if itemText.contains("X-GM-THRID"), let thread = server.gmailThread { parts.append("X-GM-THRID \(thread)") }
                 var literal: Data?
                 if itemText.contains("HEADER.FIELDS") {
                     let header = MIMEMessage.splitHeaders(message.raw).0 + Data("\r\n\r\n".utf8)
@@ -388,17 +406,23 @@ final class FakeIMAPTransport: MailTransport, @unchecked Sendable {
                 box.messages[index].modSeq = server.modSeq
             }
             send("\(tag) OK store\r\n")
+        case "UID MOVE" where server.dropsMoves: closed = true
         case "UID MOVE", "UID COPY":
             guard args.count == 2, let set = args[0].text, let destinationName = args[1].text, let destination = server.mailbox(destinationName) else {
                 send("\(tag) NO [TRYCREATE] no mailbox\r\n"); return
             }
             let targets = uids(set, in: box)
+            var copies: [(old: UInt32, new: UInt32)] = []
             for message in box.messages where targets.contains(message.uid) {
                 server.modSeq += 1
+                copies.append((message.uid, destination.nextUID))
                 destination.messages.append(.init(uid: destination.nextUID, flags: message.flags, raw: message.raw, date: message.date, modSeq: server.modSeq))
                 destination.nextUID += 1
             }
+            let code = !server.capabilities.contains("UIDPLUS") || copies.isEmpty ? ""
+                : "[COPYUID \(destination.uidValidity) \(copies.map { String($0.old) }.joined(separator: ",")) \(IMAPSequenceSet(copies.map(\.new)))] "
             if name == "UID MOVE" {
+                if !code.isEmpty { send("* OK \(code)moved\r\n") }
                 for uid in targets {
                     if let index = box.messages.firstIndex(where: { $0.uid == uid }) {
                         box.messages.remove(at: index)
@@ -406,7 +430,7 @@ final class FakeIMAPTransport: MailTransport, @unchecked Sendable {
                     }
                 }
             }
-            send("\(tag) OK done\r\n")
+            send("\(tag) OK \(name == "UID COPY" ? code : "")done\r\n")
         case "UID EXPUNGE", "EXPUNGE":
             let targets = name == "EXPUNGE" ? box.messages.map(\.uid) : uids(args.first?.text ?? "", in: box)
             while let index = box.messages.firstIndex(where: { targets.contains($0.uid) && $0.flags.contains("\\Deleted") }) {

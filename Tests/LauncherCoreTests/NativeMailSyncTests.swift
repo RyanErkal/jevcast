@@ -107,6 +107,36 @@ final class NativeMailSyncTests: XCTestCase {
         await sync.stop()
     }
 
+    func testReplyHeadersAreKeptAndReadOnceForOlderRows() async throws {
+        server.capabilities.append("X-GM-EXT-1"); server.gmailThread = 77
+        server.deliver(to: "INBOX", subject: "Notice", messageID: "<one@example.com>")
+        server.deliver(to: "INBOX", subject: "Notice", messageID: "<two@example.com>")
+        server.deliver(to: "INBOX", subject: "Re: Notice", messageID: "<three@example.com>", inReplyTo: "<One@example.com>")
+        let sync = makeSync()
+        await pass(sync, .everything)
+        func replies() throws -> [String?] {
+            try reader.rows("SELECT reply_ids FROM messages ORDER BY remote_uid").map { $0.first?.text }
+        }
+        XCTAssertEqual(try replies(), ["", "", "<one@example.com>"])
+        XCTAssertEqual(try value("SELECT COUNT(DISTINCT conversation_id) FROM messages"), 1, "Gmail's own thread is kept")
+        // Rows stored by an older version have no reply headers: a pass reads them, a few at a time.
+        try reader.run("UPDATE messages SET reply_ids = NULL", [])
+        XCTAssertEqual(try replies(), [nil, nil, nil])
+        var policy = MailSyncPolicy()
+        policy.checkBatch = 2; policy.prefetchInbox = 0
+        let later = makeSync(policy)
+        await pass(later, .everything)
+        XCTAssertEqual(try replies(), [nil, "", "<one@example.com>"], "Newest first")
+        await pass(later, MailSyncRequest())
+        XCTAssertEqual(try replies(), ["", "", "<one@example.com>"])
+        // With nothing left to read, a pass asks for nothing more.
+        await pass(later, MailSyncRequest())
+        let fetches = server.commands("UID FETCH")
+        await pass(later, MailSyncRequest())
+        XCTAssertEqual(server.commands("UID FETCH"), fetches)
+        await sync.stop(); await later.stop()
+    }
+
     func testNewMailFlagChangesAndRemovalsArrive() async throws {
         let first = server.deliver(to: "INBOX", subject: "One")
         let second = server.deliver(to: "INBOX", subject: "Two")

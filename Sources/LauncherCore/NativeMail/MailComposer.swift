@@ -188,29 +188,23 @@ public enum MailComposer {
 
     /// Quoted-printable for UTF-8 text with CRLF line ends, soft breaks keeping lines under 76.
     static func quotedPrintable(_ text: String) -> String {
-        var out = ""
-        let hex = Array("0123456789ABCDEF")
-        for line in text.components(separatedBy: "\r\n").enumerated() {
-            if line.offset > 0 { out += "\r\n" }
-            let bytes = Array(line.element.utf8)
-            var current = ""
-            for (index, byte) in bytes.enumerated() {
-                let last = index == bytes.count - 1
-                let piece: String
-                if (byte >= 33 && byte <= 126 && byte != 61) || ((byte == 32 || byte == 9) && !last) {
-                    piece = String(UnicodeScalar(byte))
-                } else {
-                    piece = "=" + String(hex[Int(byte >> 4)]) + String(hex[Int(byte & 0x0F)])
-                }
-                if current.count + piece.count > 75 {
-                    out += current + "=\r\n"
-                    current = ""
-                }
-                current += piece
-            }
-            out += current
+        let hex = Array("0123456789ABCDEF".utf8), bytes = Array(text.utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count + bytes.count / 8)
+        // The length of the line so far, which ends in a soft break before it passes 75.
+        var column = 0
+        for (index, byte) in bytes.enumerated() {
+            let next = index + 1 < bytes.count ? bytes[index + 1] : nil
+            if byte == Byte.cr, next == Byte.lf { out.append(byte); continue }
+            if byte == Byte.lf, index > 0, bytes[index - 1] == Byte.cr { out.append(byte); column = 0; continue }
+            let last = next == nil || (next == Byte.cr && index + 2 < bytes.count && bytes[index + 2] == Byte.lf)
+            let plain = (byte >= 33 && byte <= 126 && byte != 61) || ((byte == 32 || byte == 9) && !last)
+            let width = plain ? 1 : 3
+            if column + width > 75 { out += [61, Byte.cr, Byte.lf]; column = 0 }
+            if plain { out.append(byte) } else { out += [61, hex[Int(byte >> 4)], hex[Int(byte & 0x0F)]] }
+            column += width
         }
-        return out
+        return String(decoding: out, as: UTF8.self)
     }
 
     /// "Tue, 29 Sep 2026 06:38:36 +0300", in the Mac's time zone.

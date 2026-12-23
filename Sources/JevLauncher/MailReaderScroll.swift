@@ -42,6 +42,12 @@ final class MailReaderScroll {
         webView = view; scrollView = nil; document += 1
     }
 
+    /// The reader gave the web view up. It may show something else next, so Space no longer pages it.
+    func detach(_ view: WKWebView) {
+        guard webView === view else { return }
+        webView = nil; document += 1
+    }
+
     /// The web view shows another document, such as another message: a measurement under way
     /// no longer counts.
     func documentChanged(_ view: WKWebView) { if webView === view { document += 1 } }

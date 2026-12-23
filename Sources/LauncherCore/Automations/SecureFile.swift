@@ -71,6 +71,29 @@ enum SecureFile {
         if !directory, st.st_nlink != 1 { throw AutomationStoreError.io("Hard-linked state files are not supported.") }
     }
 
+    /// What tells one version of a file from another. Every write replaces the file, so it has a new
+    /// inode, and a change in place moves its change time.
+    struct Mark: Equatable { let device: Int32, inode: UInt64, size: Int64, changed: Int, nanoseconds: Int }
+
+    /// The marks of one file in each of the folders `names` of `parent`, such as every run's
+    /// `run.json`. The path to `parent` is opened once; each folder and file gets the same checks as in
+    /// `read`. A folder or file that fails them has no mark.
+    static func marks(of file: String, in names: Set<String>, under parent: URL) -> [String: Mark] {
+        guard isSafeName(file), let base = try? directory(parent) else { return [:] }
+        defer { close(base) }
+        var marks: [String: Mark] = [:]
+        for name in names where isSafeName(name) {
+            let folder = openat(base, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard folder >= 0 else { continue }
+            defer { close(folder) }
+            var st = stat()
+            guard fstat(folder, &st) == 0, (try? checkNode(st, name, directory: true)) != nil,
+                  fstatat(folder, file, &st, AT_SYMLINK_NOFOLLOW) == 0, (try? checkNode(st, file, directory: false)) != nil else { continue }
+            marks[name] = Mark(device: st.st_dev, inode: st.st_ino, size: st.st_size, changed: st.st_ctimespec.tv_sec, nanoseconds: st.st_ctimespec.tv_nsec)
+        }
+        return marks
+    }
+
     static func read(_ url: URL, maxBytes: Int) throws -> Data? {
         let parent = try directory(url.deletingLastPathComponent())
         defer { close(parent) }

@@ -138,7 +138,7 @@ final class MailFeatureCenter: ObservableObject {
                     try MailFeatureSnapshot.read(root: NativeMailCenter.root.path, full: full, known: knownIDs, since: cutoff)
                 }.value
                 try Task.checkCancellation()
-                boxes = snapshot.boxes
+                if boxes != snapshot.boxes { boxes = snapshot.boxes }
                 if full || observations.isEmpty { observations = snapshot.observations }
                 targets.merge(snapshot.targets) { _, new in new }
                 let inboxes = Set(snapshot.boxes.filter { $0.role == .inbox }.map(\.rowID))
@@ -155,7 +155,7 @@ final class MailFeatureCenter: ObservableObject {
                 try snoozes.reconcile(accounts: identities)
                 let senders = try await MailSendingIdentity.load(backend: .jevcast)
                 try schedules.reconcile(accounts: senders.map(MailAccountIdentity.init))
-                model?.vipAddresses = smart.state.vipAddresses
+                if let model, model.vipAddresses != smart.state.vipAddresses { model.vipAddresses = smart.state.vipAddresses }
             } catch is CancellationError {} catch { problem = error.localizedDescription }
         }
     }

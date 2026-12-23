@@ -32,6 +32,9 @@ public enum MailError: Error, LocalizedError, Equatable {
     /// The server could not check the sign-in now, such as an outage or a rate limit. The password
     /// or token was not refused, so sync tries again later instead of asking for a new one.
     case signInUnavailable(String)
+    /// The connection failed before a change that must not run twice was sent, so the server does
+    /// not have it and it is safe to send later.
+    case changeNotSent(String)
     case noSecureConnection(host: String)
     case serverClosed(String)
     case uidValidityChanged(mailbox: String)
@@ -50,6 +53,8 @@ public enum MailError: Error, LocalizedError, Equatable {
             return "The mail account could not sign in" + (text.isEmpty ? "." : ": \(text)") + " Check Settings › Mail. Password accounts can require an app password."
         case .signInUnavailable(let text):
             return "The mail server could not check the sign-in right now" + (text.isEmpty ? "." : ": \(text)")
+        case .changeNotSent(let text):
+            return "The change waits until the mail server can be reached" + (text.isEmpty ? "." : ": \(text)")
         case .noSecureConnection(let host):
             return "\(host) does not offer a secure connection, so Jevcast did not sign in."
         case .serverClosed(let text):

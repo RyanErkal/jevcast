@@ -29,10 +29,14 @@ final class MailModel: ObservableObject {
         didSet {
             mailboxIndex = Dictionary(mailboxes.map { ($0.rowID, $0) }, uniquingKeysWith: { first, _ in first })
             accountCount = Set(mailboxes.map(\.accountID)).count
-            conversationCache = nil
+            // The grouping and the row buttons read each mailbox's account and role, not its counts.
+            if !Self.sameFolders(oldValue, mailboxes) { conversationCache = nil }
         }
     }
     private(set) var accountCount = 0
+    private static func sameFolders(_ a: [MailMailbox], _ b: [MailMailbox]) -> Bool {
+        a.count == b.count && zip(a, b).allSatisfy { $0.rowID == $1.rowID && $0.url == $1.url && $0.role == $1.role }
+    }
     /// Mailboxes by row ID. Rows ask for their mailbox on every redraw, so this is a lookup, not a search.
     private(set) var mailboxIndex: [Int64: MailMailbox] = [:]
     /// The list grouped into conversations. Grouping reads every loaded row, so it runs once per
@@ -42,7 +46,7 @@ final class MailModel: ObservableObject {
     var conversationIndex = MailConversationIndex()
     /// Counts the groupings made, so what the list works out from them is kept until the next.
     var conversationRevision = 0
-    /// The list's date labels, account names, and row buttons for one grouping. See `listMetadata`.
+    /// The list's account names and row buttons for one grouping. See `listMetadata`.
     var listMetadataCache: MailListMetadata?
     /// How many times the list's metadata was worked out. Tests read it to see the cache is used.
     var listMetadataBuilds = 0
@@ -152,9 +156,7 @@ final class MailModel: ObservableObject {
     /// The running bulk action or bulk undo, so an Undo pressed meanwhile can wait for it.
     var bulkWork: Task<Void, Never>?
     /// Moves one message back for Undo. Tests put a fake here; nothing then reaches Mail.
-    var moveBackAction: (MailBulkSnapshot, MailMailbox, MailMailbox) async throws -> Void = { snapshot, from, to in
-        try await MailActions.moveBack(snapshot.message, messageID: snapshot.expectedMessageID, from: from, to: to)
-    }
+    var moveBackAction: ((MailBulkSnapshot, MailMailbox, MailMailbox) async throws -> Void)?
     /// Reads rows again from Mail's index by row ID, for a check at the moment a change runs.
     /// Nil when the index cannot be read. Tests put a fake here.
     lazy var readRows: ([Int64]) async -> [MailSummary]? = { [weak self] ids in
@@ -201,8 +203,9 @@ final class MailModel: ObservableObject {
     private(set) var unsubscribe: MailUnsubscribe?
     /// The last archive, delete, or move, while ⌘Z can still put it back. It shows as a note with Undo.
     @Published var lastChange: MailUndoableChange?
-    /// What each undoable change moved so far, by change. It outlives the note until Undo is done.
-    var changeProgress: [UUID: MailChangeProgress] = [:]
+    /// What each undoable change moved, by change. It is kept apart from the Undo note, so Undo pressed
+    /// while the change still runs learns which messages moved.
+    var changeProgress: [UUID: [MailBulkSnapshot]] = [:]
     /// A folder to make, rename, or remove, waiting for its name or for a yes.
     @Published var folderRequest: MailFolderRequest?
     /// True while an answer to an invitation or an unsubscribe email is being sent.
@@ -325,7 +328,8 @@ final class MailModel: ObservableObject {
     private var removing: [Int64: Date] = [:]
     /// Mail actions run one after another, so quick deletes never race each other.
     private var actionChain: Task<Void, Never>?
-    private let deleteAction: (MailSummary, MailMailbox, Bool) async throws -> Void
+    /// A test's own delete, one message at a time. Nil sends deletes to `MailActions`.
+    private let deleteAction: ((MailSummary, MailMailbox, Bool) async throws -> Void)?
     /// Header metadata learned while reading a message. It is enough to refine a fallback
     /// conversation without making a network or account request.
     var conversationHeaders: [Int64: MailConversationHeader] = [:] { didSet { conversationCache = nil } }
@@ -341,7 +345,7 @@ final class MailModel: ObservableObject {
 
     init(aiWriting: @escaping (AIWritingRequest) async throws -> AIWritingReply, aiWritingAllowed: @escaping () -> Bool, statusProvider: @escaping @Sendable () -> MailStore.Status = { MailStore.status() },
          setRead: @escaping (Bool, MailSummary, MailMailbox, MailMailbox?) async throws -> Void = { try await MailActions.setRead($0, $1, in: $2, fallback: $3) },
-         deleteMessage: @escaping (MailSummary, MailMailbox, Bool) async throws -> Void = { try await MailActions.delete($0, in: $1, permanently: $2) },
+         deleteMessage: ((MailSummary, MailMailbox, Bool) async throws -> Void)? = nil,
          sendDraft: ((Draft, MailMailbox?) async throws -> Void)? = nil,
          submitDraft: ((Draft, MailMailbox?) async throws -> MailSubmission)? = nil, undoDelay: TimeInterval = 5,
          draftStore: MailDraftStore? = MailDraftStore.standard,
@@ -660,7 +664,7 @@ final class MailModel: ObservableObject {
             // Removals older than two minutes are Mail's business again.
             self.removing = self.removing.filter { Date().timeIntervalSince($0.value) < 120 }
             let scopeChanged = Self.query(place, search, self.mailboxes).mailboxes != Self.query(place, search, boxes).mailboxes
-            self.mailboxes = boxes
+            if self.mailboxes != boxes { self.mailboxes = boxes }
             if scopeChanged { self.syncPlace() }
             self.confirmReads(page.messages.map { ($0.rowID, $0.read) } + states.map { ($0.key, $0.value.read) })
             let messages = page.messages.filter { self.removing[$0.rowID] == nil }
@@ -825,7 +829,7 @@ final class MailModel: ObservableObject {
                 self.fingerprint = "" // Retry at the next poll after a transient read failure.
                 return
             }
-            self.mailboxes = boxes
+            if self.mailboxes != boxes { self.mailboxes = boxes }
             self.removing = self.removing.filter { Date().timeIntervalSince($0.value) < 120 }
             self.confirmReads(states.map { ($0.key, $0.value.read) } + newer.map { ($0.rowID, $0.read) })
             let query = Self.query(place, search, boxes)
@@ -880,7 +884,9 @@ final class MailModel: ObservableObject {
         }
         if messages != rows { messages = rows }
         let hadSelection = !selectedMessageIDs.isEmpty
-        selectedMessageIDs.formIntersection(Set(rows.map(\.rowID)))
+        let stillListed = selectedMessageIDs.intersection(rows.map(\.rowID))
+        // Assigning redraws Mail, so a refresh that found nothing new assigns nothing.
+        if stillListed != selectedMessageIDs { selectedMessageIDs = stillListed }
         if selectionAnchorID.map(selectedMessageIDs.contains) != true { selectionAnchorID = selectedMessageIDs.first }
         if let selectedID, let current = rows.first(where: { $0.rowID == selectedID }) {
             // The message on screen is always one of the selected rows, so ⌫ never acts on a row
@@ -1152,7 +1158,8 @@ final class MailModel: ObservableObject {
         bodies.insert(body, for: rowID)
     }
 
-    /// Reads the messages above and below in the background, so the next one opens at once.
+    /// Reads the messages above and below in the background, so the next one opens at once. A
+    /// Jevcast account downloads the small ones this Mac does not have yet.
     private func prefetchNeighbours(of rowID: Int64, root: String) {
         guard !isDemo else { return }
         guard let index = messages.firstIndex(where: { $0.rowID == rowID }) else { return }
@@ -1165,7 +1172,12 @@ final class MailModel: ObservableObject {
             try? await Task.sleep(for: .milliseconds(85))
             for (id, box) in wanted {
                 guard !Task.isCancelled, self?.selectedID == rowID else { return }
-                if let loaded = await Task.detached(priority: .utility, operation: { Self.loadBody(root: root, box: box, rowID: id) }).value {
+                var loaded = await Task.detached(priority: .utility, operation: { Self.loadBody(root: root, box: box, rowID: id) }).value
+                if loaded == nil, NativeMailCenter.isNativeRoot(root), let engine = NativeMailCenter.activeEngine {
+                    guard !Task.isCancelled, await engine.prefetchBody(id), !Task.isCancelled else { continue }
+                    loaded = await Task.detached(priority: .utility, operation: { Self.loadBody(root: root, box: box, rowID: id) }).value
+                }
+                if let loaded {
                     guard !Task.isCancelled, let self, self.root == root, self.indexIdentity == identity else { return }
                     self.bodies.insert(loaded, for: id, prefetched: true)
                 }
@@ -1176,41 +1188,58 @@ final class MailModel: ObservableObject {
     // MARK: Actions
 
     /// Runs a Mail action. `update` changes the row at once; the index confirms it later.
-    /// `failed` runs after a failure, such as to keep Undo only for what moved.
-    func perform(_ name: String, message target: MailSummary? = nil, removes: Bool = false, failed: (() -> Void)? = nil,
+    func perform(_ name: String, message target: MailSummary? = nil, removes: Bool = false,
                  _ action: @escaping () async throws -> Void, update: ((inout MailSummary) -> Void)? = nil) {
         guard let message = target ?? selected else { return }
-        if let account = mailbox(message.mailbox)?.accountID { changedAccounts.insert(account) }
-        let index = messages.firstIndex { $0.rowID == message.rowID }
-        if removes, let index {
-            removing[message.rowID] = .distantFuture
-            // The row slides away, so the eye sees what left the list.
-            withAnimation(MailStyle.motion) { _ = messages.remove(at: index) }
-            // The next message shows. It stays unread until you act on it.
-            selectedMessageIDs.remove(message.rowID)
-            if selectedID == message.rowID {
-                select(messages.indices.contains(index) ? messages[index].rowID : messages.last?.rowID, byUser: false)
+        perform(name, on: [message], removes: removes, {
+            do { try await action(); return [:] } catch { return [message.rowID: error] }
+        }, update: update)
+    }
+
+    /// Runs one action on several messages. `action` returns an error for each message it did not
+    /// change; those rows come back as the index has them.
+    func perform(_ name: String, on targets: [MailSummary], removes: Bool = false,
+                 _ action: @escaping () async -> [Int64: Error], update: ((inout MailSummary) -> Void)? = nil) {
+        let ids = Set(targets.map(\.rowID))
+        for account in Set(targets.compactMap { mailbox($0.mailbox)?.accountID }) { changedAccounts.insert(account) }
+        if removes, messages.contains(where: { ids.contains($0.rowID) }) {
+            for id in ids { removing[id] = .distantFuture }
+            // When the message on screen leaves, the next one that stays shows. It stays unread until you act on it.
+            var next: Int64?
+            let leaving = selectedID.map(ids.contains) == true
+            if leaving {
+                let index = messages.firstIndex { $0.rowID == selectedID } ?? 0
+                next = (messages.dropFirst(index).first { !ids.contains($0.rowID) } ?? messages.prefix(index).last { !ids.contains($0.rowID) })?.rowID
             }
-        } else if let index, let update { update(&messages[index]) }
+            // The rows slide away together, so the eye sees what left the list.
+            withAnimation(MailStyle.motion) { messages.removeAll { ids.contains($0.rowID) } }
+            if !selectedMessageIDs.isDisjoint(with: ids) { selectedMessageIDs.subtract(ids) }
+            if leaving { select(next, byUser: false) }
+        } else if let update {
+            for index in messages.indices where ids.contains(messages[index].rowID) { update(&messages[index]) }
+        }
         let backend = MailBackend.current
         let previous = actionChain
         actionChain = Task { @MainActor [weak self] in
             await previous?.value
-            do {
-                guard backend == MailBackend.current else { throw LauncherError("The mail source changed. Nothing was changed.") }
-                try await action()
-                if removes { self?.removing[message.rowID] = Date() }
+            let failures: [Int64: Error]
+            if backend == MailBackend.current { failures = await action() } else {
+                let error = LauncherError("The mail source changed. Nothing was changed.")
+                failures = Dictionary(uniqueKeysWithValues: ids.map { ($0, error) })
             }
-            catch {
-                // After a failed change the index decides the row again.
-                self?.removing.removeValue(forKey: message.rowID)
-                self?.readChanges.removeValue(forKey: message.rowID)
-                failed?()
-                self?.banner = "Could not \(name): \(error.localizedDescription)"
-                self?.reload(keepSelection: true)
-            }
+            guard let self else { return }
+            if removes { for id in ids where failures[id] == nil { self.removing[id] = Date() } }
+            guard let first = targets.lazy.compactMap({ failures[$0.rowID] }).first else { return }
+            // After a failed change the index decides the row again.
+            for id in failures.keys { self.removing.removeValue(forKey: id); self.readChanges.removeValue(forKey: id) }
+            self.banner = (targets.count > 1 ? "Could not \(name) \(failures.count) of \(targets.count) messages: " : "Could not \(name): ") + first.localizedDescription
+            self.reload(keepSelection: true)
         }
     }
+
+    /// Lets rows that were put back show again. A message can keep its row, such as when its move had
+    /// not been sent yet.
+    func stopHiding(_ rows: [Int64]) { for row in rows { removing[row] = nil } }
 
     /// The mailbox Mail's scripts address for `message`. Bodies still load from the row's own mailbox.
     func actionBox(_ message: MailSummary) -> MailMailbox? {
@@ -1224,7 +1253,7 @@ final class MailModel: ObservableObject {
         guard let archive = MailMailbox.archive(for: box.accountID, in: mailboxes), archive.rowID != box.rowID else {
             banner = "This account has no Archive mailbox."; return
         }
-        undoably(.archive, title: "Archived", [(message, box)]) { message, box in try await MailActions.move(message, from: box, to: archive) }
+        undoably(.archive, title: "Archived", [(message, box)]) { await MailActions.move($0, to: archive) }
     }
     /// A list row represents its loaded conversation, so Delete moves every displayed reply.
     func delete(_ rowID: Int64) {
@@ -1266,9 +1295,8 @@ final class MailModel: ObservableObject {
             banner = "Select one message to delete it for good."
             return
         }
-        selectAway(from: Set(targets.map(\.rowID)))
-        let action = deleteAction
         for (message, box) in permanent {
+            let action = deleteAction ?? { try await MailActions.delete($0, in: $1, permanently: $2) }
             perform("delete permanently", message: message, removes: true) { try await action(message, box, true) }
         }
         if !toTrash.isEmpty {
@@ -1279,20 +1307,13 @@ final class MailModel: ObservableObject {
     /// Moves messages to Trash with Undo. It never deletes for good, also for a message that is
     /// in Trash. `title` names the change in the Undo note, such as "Moved 12 messages from Ada to Trash".
     func moveToTrash(_ items: [(MailSummary, MailMailbox)], title: String) {
-        selectAway(from: Set(items.map(\.0.rowID)))
         let action = deleteAction
-        undoably(.trash, title: title, items, name: "delete") { message, box in
-            try await action(message, box, false)
+        undoably(.trash, title: title, items, name: "delete") { items in
+            guard let action else { return await MailActions.delete(items) }
+            var failures: [Int64: Error] = [:]
+            for (message, box) in items { do { try await action(message, box, false) } catch { failures[message.rowID] = error } }
+            return failures
         }
-    }
-
-    /// The message on screen is leaving: the next one that stays shows, unread.
-    private func selectAway(from ids: Set<Int64>) {
-        guard let selectedID, ids.contains(selectedID) else { return }
-        let index = messages.firstIndex { $0.rowID == selectedID } ?? 0
-        let next = messages.dropFirst(index).first { !ids.contains($0.rowID) }
-            ?? messages.prefix(index).last { !ids.contains($0.rowID) }
-        select(next?.rowID, byUser: false)
     }
 
     /// Waits for submitted mail changes, including their failure handling.
@@ -1366,8 +1387,8 @@ final class MailModel: ObservableObject {
     }
     func move(to destination: MailMailbox) {
         guard let message = selected, let box = actionBox(message), !refuses(.move) else { return }
-        undoably(.move(mailboxID: destination.rowID), title: "Moved to " + destination.name, [(message, box)]) { message, box in
-            try await MailActions.move(message, from: box, to: destination)
+        undoably(.move(mailboxID: destination.rowID), title: "Moved to " + destination.name, [(message, box)]) {
+            await MailActions.move($0, to: destination)
         }
     }
     func openInMail() {

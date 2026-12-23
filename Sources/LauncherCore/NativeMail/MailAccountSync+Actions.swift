@@ -8,28 +8,58 @@ extension MailAccountSync {
     }
 
     public func setFlag(_ flag: String, _ on: Bool, at location: NativeMailStore.Location) async throws {
-        try await actionClient.store(uids: IMAPSequenceSet([location.uid]), add: on, flags: [flag],
-                                     in: location.mailbox.name, validity: try validity(location))
+        try await setFlag(flag, on, at: [location])
     }
 
-    public func move(_ location: NativeMailStore.Location, to destination: NativeMailStore.Mailbox) async throws {
-        try await actionClient.move(uids: IMAPSequenceSet([location.uid]), to: destination.name,
-                                    in: location.mailbox.name, validity: try validity(location))
+    /// `locations` are messages of one mailbox.
+    func setFlag(_ flag: String, _ on: Bool, at locations: [NativeMailStore.Location]) async throws {
+        guard let first = locations.first else { return }
+        try await actionClient.store(uids: IMAPSequenceSet(locations.map(\.uid)), add: on, flags: [flag],
+                                     in: first.mailbox.name, validity: try validity(first))
+    }
+
+    /// Moves messages of one mailbox in one command. Returns their new UIDs when the server says.
+    func move(_ locations: [NativeMailStore.Location], to destination: NativeMailStore.Mailbox) async throws -> IMAPCopiedUIDs? {
+        guard let first = locations.first else { return nil }
+        let copied = try await actionClient.move(uids: IMAPSequenceSet(locations.map(\.uid)), to: destination.name,
+                                                 in: first.mailbox.name, validity: try validity(first))
         await signal.post(MailSyncRequest(mailboxes: [destination.rowID]))
+        return copied
     }
 
-    /// Puts back a message that was moved a moment ago. The message is found in `current` by its
-    /// exact Message-ID, and it moves only when exactly one message there has that ID.
-    public func moveBack(messageID: String, from current: NativeMailStore.Mailbox, to original: NativeMailStore.Mailbox) async throws {
+    /// Puts back messages that were moved a moment ago. Each is found in `current` by its exact
+    /// Message-ID, and it moves only when exactly one message there has that ID. Returns why, for
+    /// each one that did not move.
+    func moveBack(messageIDs: [String], from current: NativeMailStore.Mailbox, to original: NativeMailStore.Mailbox) async throws -> [String: MailError] {
         let info = try await actionClient.select(current.name)
-        guard let next = info.uidNext, next > 1 else { throw MailError.notFound("The message is no longer in \(current.name). Nothing was moved.") }
-        let found = try await actionClient.findMessageID(messageID, in: current.name, validity: info.uidValidity, before: next)
-        guard found.count == 1, let uid = found.first else {
-            throw MailError.notFound(found.isEmpty ? "The message is no longer in \(current.name). Nothing was moved."
-                                                   : "More than one message in \(current.name) matches. Nothing was moved.")
+        var failures: [String: MailError] = [:], uids: [UInt32] = []
+        var found: [String: [UInt32]] = [:]
+        // Few enough IDs for one short command line each.
+        let asked = messageIDs.filter(MailServerDraftSupport.validMessageID)
+        if let next = info.uidNext, next > 1 {
+            for start in stride(from: 0, to: asked.count, by: 10) {
+                let part = Array(asked[start..<min(start + 10, asked.count)])
+                found.merge(try await actionClient.findMessageIDs(part, in: current.name, validity: info.uidValidity, before: next).found) { first, _ in first }
+            }
         }
-        try await actionClient.move(uids: IMAPSequenceSet([uid]), to: original.name, in: current.name, validity: info.uidValidity)
+        for id in Set(messageIDs) {
+            let matches = found[id] ?? []
+            if matches.count == 1 { uids.append(matches[0]); continue }
+            failures[id] = .notFound(matches.isEmpty ? "The message is no longer in \(current.name). Nothing was moved."
+                                                     : "More than one message in \(current.name) matches. Nothing was moved.")
+        }
+        for chunk in IMAPSequenceSet(uids).chunked(maxCount: MailSyncPolicy.changeBatch) {
+            let part = uids.filter(chunk.contains)
+            do {
+                let copied = try await actionClient.move(uids: chunk, to: original.name, in: current.name, validity: info.uidValidity)
+                try? await store.finishMove(uids: part, from: current.rowID, uidValidity: info.uidValidity, to: original.rowID, copied: copied)
+            } catch {
+                let reason = (error as? MailError) ?? .notFound(error.localizedDescription)
+                for (id, matches) in found where matches.count == 1 && part.contains(matches[0]) { failures[id] = reason }
+            }
+        }
         await signal.post(MailSyncRequest(mailboxes: [current.rowID, original.rowID]))
+        return failures
     }
 
     /// Removes one message for good, by its UID. Only for a message already in Trash, after the user confirmed.

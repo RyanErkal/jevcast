@@ -42,6 +42,27 @@ final class AutomationStoreTests: XCTestCase {
         XCTAssertEqual(store.runFolder(automationID: "..", runID: "x").lastPathComponent, "invalid")
     }
 
+    func testRunsReadBeforeAreReadAgainOnlyWhenTheirFileChanged() throws {
+        let a = sample()
+        try store.save(a)
+        var run = RunRecord(id: RunID.make(), automation: a, trigger: .manual, occurrence: nil)
+        try store.saveRun(run)
+        XCTAssertEqual(store.runs(for: a.id, limit: 5), [run])
+        // Another process, such as the runner, writes the same run.
+        run.state = .succeeded
+        try AutomationStore(root: store.root).saveRun(run)
+        XCTAssertEqual(store.runs(for: a.id, limit: 5).first?.state, .succeeded)
+        XCTAssertEqual(store.run(automationID: a.id, runID: run.id)?.state, .succeeded)
+        // A link in its place is refused, although the run was read before.
+        let file = store.runFolder(automationID: a.id, runID: run.id).appendingPathComponent("run.json")
+        let elsewhere = dir.appendingPathComponent("run.json")
+        try FileManager.default.moveItem(at: file, to: elsewhere)
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: elsewhere)
+        XCTAssertTrue(store.runs(for: a.id, limit: 5).isEmpty)
+        try FileManager.default.removeItem(at: file)
+        XCTAssertNil(store.run(automationID: a.id, runID: run.id))
+    }
+
     func testRefusesSymlinks() throws {
         let a = sample()
         try store.save(a)

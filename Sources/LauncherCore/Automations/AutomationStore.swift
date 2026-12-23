@@ -12,6 +12,8 @@ public final class AutomationStore: @unchecked Sendable {
 
     public let root: URL
     private let lock = NSLock()
+    /// Run records already read, by automation and run, each with the file it came from. A finished run never changes, and the runner looks at the same ones every 30 seconds.
+    private var records: [String: [String: (file: SecureFile.Mark, run: RunRecord)]] = [:]
 
     /// Working folders for staged runs, beside the store and never inside it, so an agent that may write
     /// its staging folder can never reach automation state.
@@ -399,9 +401,16 @@ public final class AutomationStore: @unchecked Sendable {
         guard (try? SecureFile.isDirectory(folder(id))) == true, (try? SecureFile.isDirectory(runs)) == true,
               let names = try? FileManager.default.contentsOfDirectory(atPath: runs.path) else { return [] }
         var list: [RunRecord] = []
-        for name in names.filter(RunID.isValid) {
-            if let r = loadRun(id, name) { list.append(r) }
+        let known = Set(names.filter(RunID.isValid)), kept = records[id] ?? [:]
+        // Marks are taken before the reads: a file replaced in between is read again next time.
+        let marks = SecureFile.marks(of: "run.json", in: known, under: runs)
+        var next: [String: (file: SecureFile.Mark, run: RunRecord)] = [:]
+        for name in known {
+            guard let mark = marks[name] else { continue }
+            if let read = kept[name], read.file == mark { next[name] = read } else if let run = loadRun(id, name) { next[name] = (mark, run) }
+            if let run = next[name]?.run { list.append(run) }
         }
+        records[id] = next
         return Array(list.sorted { ($0.queued, $0.id) > ($1.queued, $1.id) }.prefix(limit))
     }
 

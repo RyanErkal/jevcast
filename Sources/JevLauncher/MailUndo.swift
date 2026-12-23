@@ -37,18 +37,10 @@ struct MailUndoCountdown: Equatable {
     func wait(at now: Date) -> TimeInterval { hovering ? 0.25 : max(0.05, deadline.timeIntervalSince(now)) }
 }
 
-/// What one undoable change has done so far. It is kept apart from the Undo note, so Undo pressed
-/// while the change is still running still learns which messages moved.
-struct MailChangeProgress: Equatable {
-    var moved: [MailBulkSnapshot] = []
-    /// Messages whose move has not finished yet.
-    var remaining: Int
-}
-
 extension MailModel {
     /// Runs a change that moves messages out of the list, and keeps what Undo needs to move them back.
     func undoably(_ operation: MailBulkOperation, title: String, _ items: [(MailSummary, MailMailbox)], name: String? = nil,
-                  _ action: @escaping (MailSummary, MailMailbox) async throws -> Void) {
+                  _ action: @escaping ([MailActions.Item]) async -> [Int64: Error]) {
         let change = MailUndoableChange(id: UUID(), operation: operation, title: title)
         // A new change replaces the note in place, so a pointer resting on it still holds its time.
         let hovering = lastChange != nil && undoCountdown?.hovering == true
@@ -56,17 +48,18 @@ extension MailModel {
         if let old = lastChange { changeProgress[old.id] = nil }
         banner = nil
         lastChange = change
-        changeProgress[change.id] = MailChangeProgress(remaining: items.count)
-        let label = name ?? title.lowercased()
-        for (message, box) in items {
-            let known = conversationHeaders[message.rowID]?.messageID
-            perform(label, message: message, removes: true, failed: { [weak self] in self?.finishChange(change.id, moved: nil) }) { [weak self] in
-                // Read before the move: afterwards the server gives the message a new number.
-                let messageID = await MailActions.messageID(message, in: box) ?? known
-                try await action(message, box)
-                self?.finishChange(change.id, moved: MailBulkSnapshot(message: message, sourceMailboxID: box.rowID, accountID: box.accountID,
-                                                                      expectedMessageID: messageID))
+        changeProgress[change.id] = []
+        let known = items.map { conversationHeaders[$0.0.rowID]?.messageID }
+        perform(name ?? title.lowercased(), on: items.map(\.0), removes: true) { [weak self] in
+            // Read before the move: afterwards the server gives the messages new numbers.
+            var snapshots: [MailBulkSnapshot] = []
+            for (item, header) in zip(items, known) {
+                let messageID = await MailActions.messageID(item.0, in: item.1) ?? header
+                snapshots.append(MailBulkSnapshot(message: item.0, sourceMailboxID: item.1.rowID, accountID: item.1.accountID, expectedMessageID: messageID))
             }
+            let failures = await action(items.map { ($0.0, $0.1) })
+            self?.finishChange(change.id, moved: snapshots.filter { failures[$0.message.rowID] == nil })
+            return failures
         }
         undoCountdown = MailUndoCountdown(start: Date(), seconds: undoSeconds)
         if hovering { undoCountdown?.hover(true, at: Date()) }
@@ -77,18 +70,14 @@ extension MailModel {
         }
     }
 
-    /// One message of change `id` finished: `moved` when the server took it, nil when it failed.
-    /// The messages that moved stay undoable when others failed; with none moved, Undo goes.
-    private func finishChange(_ id: UUID, moved: MailBulkSnapshot?) {
-        guard var progress = changeProgress[id] else { return }
-        progress.remaining -= 1
-        if let moved { progress.moved.append(moved) }
-        changeProgress[id] = progress
+    /// Change `id` finished. What the server took stays undoable when others failed; with nothing
+    /// moved, Undo goes.
+    private func finishChange(_ id: UUID, moved: [MailBulkSnapshot]) {
+        guard changeProgress[id] != nil else { return }
+        changeProgress[id] = moved
         guard lastChange?.id == id else { return }
-        lastChange?.moved = progress.moved
-        if progress.remaining <= 0, progress.moved.isEmpty {
-            lastChange = nil; undoCountdown = nil; changeProgress[id] = nil
-        }
+        lastChange?.moved = moved
+        if moved.isEmpty { lastChange = nil; undoCountdown = nil; changeProgress[id] = nil }
     }
 
     /// Ends the Undo note of `id` when its time is up. Returns how long to wait before the next
@@ -120,7 +109,7 @@ extension MailModel {
             guard let self else { return }
             // What moved, also what finished after Undo was pressed. The change may have failed;
             // then its own note already says so and nothing moved.
-            let moved = self.changeProgress[change.id]?.moved ?? []
+            let moved = self.changeProgress[change.id] ?? []
             guard !moved.isEmpty else { self.changeProgress[change.id] = nil; return }
             let record = MailBulkResult(operation: change.operation, reviewed: moved, succeeded: moved, undoable: moved)
             await self.waitForBulkWork()

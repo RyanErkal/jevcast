@@ -1,78 +1,8 @@
 import XCTest
 @testable import LauncherCore
 
-/// The list's pure rules: date labels, what a row's menu offers, and the one-click filters.
+/// The list's pure rules: what a row's menu offers, and the one-click filters.
 final class MailListRulesTests: XCTestCase {
-    private func calendar(firstWeekday: Int) -> Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC")!
-        calendar.locale = Locale(identifier: "en_GB")
-        calendar.firstWeekday = firstWeekday
-        return calendar
-    }
-
-    private func date(_ year: Int, _ month: Int, _ day: Int, _ hour: Int = 12) -> Date {
-        calendar(firstWeekday: 2).date(from: DateComponents(year: year, month: month, day: day, hour: hour))!
-    }
-
-    // MARK: Date sections
-
-    func testSectionsFollowTheDayTheWeekTheMonthAndTheYear() {
-        // Wednesday 25 November 2026; the week starts on Monday 23 November.
-        let now = date(2026, 11, 25), monday = calendar(firstWeekday: 2)
-        func section(_ day: Date) -> MailDateSection { MailDateSections.section(for: day, now: now, calendar: monday) }
-        XCTAssertEqual(section(date(2026, 11, 25, 0)), .today)
-        XCTAssertEqual(section(date(2026, 11, 26)), .today, "A date ahead of the clock counts as today")
-        XCTAssertEqual(section(date(2026, 11, 24, 23)), .yesterday)
-        XCTAssertEqual(section(date(2026, 11, 23, 1)), .thisWeek)
-        XCTAssertEqual(section(date(2026, 11, 22)), .lastWeek)
-        XCTAssertEqual(section(date(2026, 11, 16, 0)), .lastWeek)
-        XCTAssertEqual(section(date(2026, 11, 15, 23)), .month(11))
-        XCTAssertEqual(section(date(2026, 10, 3)), .month(10))
-        XCTAssertEqual(section(date(2026, 1, 1)), .month(1))
-        XCTAssertEqual(section(date(2025, 12, 31)), .year(2025))
-    }
-
-    func testTheWeekStartsOnTheCalendarsOwnFirstDay() {
-        let now = date(2026, 11, 25)
-        let sunday = calendar(firstWeekday: 1), monday = calendar(firstWeekday: 2)
-        XCTAssertEqual(MailDateSections.section(for: date(2026, 11, 22), now: now, calendar: sunday), .thisWeek)
-        XCTAssertEqual(MailDateSections.section(for: date(2026, 11, 22), now: now, calendar: monday), .lastWeek)
-    }
-
-    func testYesterdayComesBeforeLastWeekOnTheWeeksFirstDay() {
-        let now = date(2026, 11, 23)
-        XCTAssertEqual(MailDateSections.section(for: date(2026, 11, 22), now: now, calendar: calendar(firstWeekday: 2)), .yesterday)
-    }
-
-    func testTitlesAreShortWords() {
-        let calendar = calendar(firstWeekday: 2)
-        XCTAssertEqual(MailDateSection.today.title(calendar: calendar), "Today")
-        XCTAssertEqual(MailDateSection.yesterday.title(calendar: calendar), "Yesterday")
-        XCTAssertEqual(MailDateSection.thisWeek.title(calendar: calendar), "This Week")
-        XCTAssertEqual(MailDateSection.lastWeek.title(calendar: calendar), "Last Week")
-        XCTAssertEqual(MailDateSection.month(10).title(calendar: calendar), "October")
-        XCTAssertEqual(MailDateSection.year(2025).title(calendar: calendar), "2025")
-    }
-
-    func testStartsMarkTheFirstRowOfEachSection() {
-        let now = date(2026, 11, 25), monday = calendar(firstWeekday: 2)
-        let dates = [date(2026, 11, 25, 10), date(2026, 11, 25, 9), date(2026, 11, 24), date(2026, 11, 23),
-                     date(2026, 11, 20), date(2026, 11, 17), date(2026, 10, 30), date(2026, 10, 2), date(2025, 6, 1)]
-        XCTAssertEqual(MailDateSections.starts(dates, now: now, calendar: monday),
-                       [0: .today, 2: .yesterday, 3: .thisWeek, 4: .lastWeek, 6: .month(10), 8: .year(2025)])
-    }
-
-    func testShortOrUnsortedListsHaveNoSections() {
-        let now = date(2026, 11, 25), monday = calendar(firstWeekday: 2)
-        let short = (0..<7).map { date(2026, 11, 25 - $0) }
-        XCTAssertEqual(MailDateSections.starts(short, now: now, calendar: monday), [:])
-        let ranked = (0..<10).map { date(2026, 11, 25 - $0) }.reversed()
-        XCTAssertEqual(MailDateSections.starts(Array(ranked), now: now, calendar: monday), [:], "Results ranked another way have no labels")
-        let long = (0..<8).map { date(2026, 11, 25 - $0) }
-        XCTAssertFalse(MailDateSections.starts(long, now: now, calendar: monday).isEmpty)
-    }
-
     // MARK: Row menu
 
     func testAnInboxRowOffersEveryAction() {

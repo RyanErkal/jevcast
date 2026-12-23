@@ -3,8 +3,7 @@ import SwiftUI
 import LauncherCore
 
 /// The message list in the panel. Rows keep their message IDs, and the next page loads when a
-/// row near the end appears. Date labels sit between rows; they are rows of their own that cannot
-/// be selected, so the keys, Select All, and paging step over them.
+/// row near the end appears.
 struct MailMessageList: View {
     @ObservedObject var model: MailModel
     /// The panel, for Snooze and its account checks. Nil in tests of the list alone.
@@ -19,103 +18,11 @@ struct MailMessageList: View {
     @AppStorage("mailCompactRows") private var compact = false
 
     var body: some View {
-        let groups = model.conversationGroups
-        // Date labels, account names, VIP marks, and row buttons, worked out once per change of the rows.
-        let meta = model.listMetadata
-        let highlight = model.search.trimmingCharacters(in: .whitespaces)
-        let selected = model.selectedConversationRowIDs
-        let focused = model.selectedConversationRowID
-        return ScrollViewReader { proxy in
-            List(selection: selection) {
-                ForEach(groups) { conversation in
-                    let rowID = conversation.latest.summary.rowID
-                    let wash: MailRowHighlight = rowID == focused ? .focused : selected.contains(rowID) ? .member : .none
-                    if let section = meta.sections[conversation.id] {
-                        MailDateSectionLabel(section: section).selectionDisabled().listRowSeparator(.hidden)
-                    }
-                    MailConversationSummaryRow(conversation: conversation, isVIP: meta.vip.contains(rowID),
-                        accountTitle: meta.accountTitles[conversation.accountID], highlight: highlight,
-                        selection: wash, compact: compact, hoverActions: meta.hoverActions(conversation.latest.summary),
-                        act: { action in model.runRowAction(action, on: [rowID], page: page) }, day: meta.key.day)
-                        .equatable()
-                        // A plain click also shows a row that is already selected, such as while
-                        // connection details or a draft cover the reader. ⇧ and ⌘ clicks only select.
-                        // One wash per selected row, drawn here; the table's own is off.
-                        .listRowBackground(MailListWash.background(wash))
-                        .listRowSeparator(.hidden)
-                        .modifier(MailRowSwipe(actions: meta.hoverActions(conversation.latest.summary), unread: !conversation.latest.summary.read) {
-                            model.runRowAction($0, on: [rowID], page: page)
-                        })
-                        .tag(rowID).id(rowID)
-                        // Not .onDrag: on a List row it takes the mouse click, so a click selects nothing.
-                        .itemProvider { NSItemProvider(object: NSString(string: String(rowID))) }
-                        .onAppear {
-                            if conversation.messages.contains(where: { $0.summary.rowID == model.pageTriggerID }) { model.loadNextPage() }
-                        }
-                }
-                if model.hasMore {
-                    ProgressView().controlSize(.small).frame(maxWidth: .infinity)
-                        .task(id: model.bottom) { model.loadNextPage() }
-                        .selectionDisabled()
-                } else if model.olderOnServer, !model.messages.isEmpty {
-                    // The end of what this Mac has: a Jevcast account reads the next older batch.
-                    ProgressView().controlSize(.small).frame(maxWidth: .infinity)
-                        .task(id: model.bottom) { await model.loadOlder() }
-                        .selectionDisabled()
-                }
-                if model.olderOnServer, model.messages.isEmpty, !model.canSearchServer {
-                    Button("Load older mail") { Task { await model.loadOlder() } }
-                        .buttonStyle(.link).selectionDisabled()
-                }
-                if model.canSearchServer || model.serverSearch != .available { MailServerSearchFooter(model: model).selectionDisabled() }
-                switch model.bodySearch {
-                case .more:
-                    Button("Search more message text") { model.searchBodies() }
-                        .buttonStyle(.link).frame(maxWidth: .infinity).selectionDisabled()
-                case .running where !model.hasMore:
-                    ProgressView().controlSize(.small).frame(maxWidth: .infinity).selectionDisabled()
-                default:
-                    EmptyView()
-                }
-            }
-            // The menu acts on the whole selection when the clicked row is in it, otherwise on that row.
-            .contextMenu(forSelectionType: Int64.self) { ids in
-                MailRowMenuContent(model: model, page: page, ids: ids)
-            } primaryAction: { ids in
-                guard let id = ids.first, let onDoubleClick else { return }
-                onDoubleClick(id)
-            }
-            .listStyle(.inset)
-            .background(MailListPlainSelection(found: table))
-            // A click on the row already selected, such as while connection details or a draft
-            // cover the reader, shows it again. ⇧- and ⌘-clicks only select.
-            .onAppear { table.clickedSelectedRow = { [weak model, weak page] in
-                guard let model, model.selectedConversationRowIDs.count == 1, let id = model.selectedConversationRowIDs.first else { return }
-                page?.activate(id)
-            } }
-            .overlay {
-                if model.messages.isEmpty, model.awaitingFirstPage, model.search.isEmpty {
-                    MailLoadingRows()
-                } else if model.messages.isEmpty && model.bodySearch != .more && !model.olderOnServer && !model.canSearchServer {
-                    MailEmptyState(symbol: emptySymbol, title: emptyText, detail: emptyDetail)
-                }
-            }
-            .onChange(of: model.selectedConversationRowID) { _, id in if scrollsToSelection, let id { proxy.scrollTo(id) } }
-            // The list comes back after a reply in the panel, scrolled to the message it left.
-            .onAppear {
-                guard scrollsToSelection, let id = model.selectedConversationRowID else { return }
-                DispatchQueue.main.async { proxy.scrollTo(id) }
-            }
-        }
-    }
-
-    /// The date labels, by the conversation each one stands above. None in Outbox, and none when
-    /// the list is short or not newest first.
-    static func sections(_ groups: [MailConversation], place: MailModel.Place, now: Date = Date(),
-                         calendar: Calendar = .current) -> [MailConversationID: MailDateSection] {
-        guard place != .outbox else { return [:] }
-        let starts = MailDateSections.starts(groups.map(\.latest.summary.date), now: now, calendar: calendar)
-        return Dictionary(uniqueKeysWithValues: starts.map { (groups[$0.key].id, $0.value) })
+        // The rows read their state from this value, not from the model, so a change to the model
+        // that no row shows, such as a letter typed in a draft, leaves the table alone.
+        MailListTableView(state: MailListState(model, compact: compact), model: model, page: page, scrollsToSelection: scrollsToSelection,
+                          table: table, selection: selection, onDoubleClick: onDoubleClick)
+            .equatable()
     }
 
     private var selection: Binding<Set<Int64>> {
@@ -157,34 +64,9 @@ struct MailMessageList: View {
             return false
         }
     }
-
-    private var emptySymbol: String {
-        if !model.search.isEmpty { return "magnifyingglass" }
-        switch model.place {
-        case .inbox, .unread: return "tray"
-        case .flagged: return "flag"
-        case .drafts: return "doc"
-        case .sent, .outbox: return "paperplane"
-        case .allMail, .mailbox: return "folder"
-        }
-    }
-    private var emptyDetail: String? {
-        if !model.search.isEmpty { return model.searchScope == .mailbox ? "Try All accounts above, or fewer words." : "Try fewer words." }
-        switch model.place {
-        case .inbox: return "New mail shows here as it arrives."
-        case .unread: return "You have read everything."
-        default: return nil
-        }
-    }
-
-    private var emptyText: String {
-        if !model.search.isEmpty { return model.bodySearch == .running ? "Searching…" : "No matches" }
-        if model.place == .drafts, !model.savedDrafts.isEmpty { return "No other drafts" }
-        return "\(model.placeTitle) is empty"
-    }
 }
 
-private struct MailServerSearchFooter: View {
+struct MailServerSearchFooter: View {
     @ObservedObject var model: MailModel
     var body: some View {
         VStack(spacing: 6) {

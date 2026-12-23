@@ -194,4 +194,33 @@ final class MailReaderScrollTests: XCTestCase {
         XCTAssertEqual(web.alphaValue, 1)
         XCTAssertTrue(coordinator.showingFailure)
     }
+
+    /// Closing a message hands its web view to the next one, empty, and Space no longer pages it.
+    func testTheNextMessageReusesTheWebViewWithNothingLeftInIt() async throws {
+        let scroll = MailReaderScroll()
+        func reader(_ text: String, id: Int64) -> some View {
+            MailHTMLView(html: "<p>" + text + "</p>", documentID: id, loadsRemote: false, zoom: 1.25, scroll: scroll, surface: .message)
+                .frame(width: 320, height: 300)
+        }
+        let first = NSHostingView(rootView: AnyView(reader("First message", id: 1)))
+        show(first, size: NSSize(width: 320, height: 300))
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        let web = try XCTUnwrap(self.first(WKWebView.self, in: first))
+        XCTAssertTrue(scroll.webPageReady)
+        first.rootView = AnyView(Color.clear)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertFalse(scroll.webPageReady)
+        XCTAssertNil(web.navigationDelegate)
+        let left = try await web.evaluateJavaScript("document.body.innerText") as? String
+        XCTAssertEqual(left, "")
+        let second = NSHostingView(rootView: AnyView(reader("Second message", id: 2)))
+        show(second, size: NSSize(width: 320, height: 300))
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        let next = try XCTUnwrap(self.first(WKWebView.self, in: second))
+        XCTAssertTrue(next === web, "No new web process for the next message")
+        XCTAssertEqual(next.alphaValue, 1)
+        XCTAssertFalse(next.configuration.defaultWebpagePreferences.allowsContentJavaScript)
+        let shown = try await next.evaluateJavaScript("document.body.innerText") as? String
+        XCTAssertEqual(shown?.trimmingCharacters(in: .whitespacesAndNewlines), "Second message")
+    }
 }

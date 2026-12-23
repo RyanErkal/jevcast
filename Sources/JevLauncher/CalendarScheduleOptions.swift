@@ -9,9 +9,7 @@ struct CalendarScheduleOptions: View {
     var body: some View {
         Group {
             if !draft.allDay {
-                Picker("Time zone", selection: $draft.timeZoneID) {
-                    ForEach(Self.zones, id: \.self) { zone in Text(zone.replacingOccurrences(of: "_", with: " ")).tag(zone) }
-                }
+                CalendarZonePicker(zone: $draft.timeZoneID).equatable()
                 conflicts
             }
             Picker("Reminder", selection: $draft.reminderMinutes) {
@@ -59,8 +57,6 @@ struct CalendarScheduleOptions: View {
         return unit + (draft.repeatInterval > 1 ? "s" : "")
     }
 
-    private static let zones = [TimeZone.current.identifier] + TimeZone.knownTimeZoneIdentifiers.filter { $0 != TimeZone.current.identifier }
-
     @ViewBuilder private var conflicts: some View {
         let busy = page.events.filter { event in
             guard !event.free && !event.allDay && event.end > event.start else { return false }
@@ -77,6 +73,25 @@ struct CalendarScheduleOptions: View {
                     draft.start = next; draft.end = next.addingTimeInterval(length)
                 }.buttonStyle(.link).help("Uses events in the calendars shown here.")
             }
+        }
+    }
+}
+
+/// More than 400 time zones. The menu is made again only when the chosen one changes, not at every
+/// letter typed elsewhere in the editor.
+private struct CalendarZonePicker: View, Equatable {
+    @Binding var zone: String
+    private static let zones = [TimeZone.current.identifier] + TimeZone.knownTimeZoneIdentifiers.filter { $0 != TimeZone.current.identifier }
+
+    nonisolated static func == (a: Self, b: Self) -> Bool { a.shown == b.shown }
+    /// The zone this menu was made with; reading the binding gives the one chosen now.
+    private let shown: String
+
+    init(zone: Binding<String>) { _zone = zone; shown = zone.wrappedValue }
+
+    var body: some View {
+        Picker("Time zone", selection: $zone) {
+            ForEach(Self.zones, id: \.self) { zone in Text(zone.replacingOccurrences(of: "_", with: " ")).tag(zone) }
         }
     }
 }

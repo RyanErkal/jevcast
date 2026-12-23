@@ -1,27 +1,32 @@
 import Foundation
 
 /// Header identity used to build conversations without relying on a subject line.
-/// Provider thread IDs are authoritative when present. Message-ID references are the
-/// fallback for providers that do not expose a thread ID.
+/// A provider thread ID groups replies. Gmail also gives one ID to separate messages that only
+/// share a sender and a subject, such as a site's notifications. Once the reply headers of a whole
+/// thread are known, a message that is not a reply joins only when a reply names it. Message-ID references do the rest.
 public struct MailConversationHeader: Sendable, Equatable, Hashable {
     public let providerThreadID: Int64?
     public let messageID: String?
     public let references: [String]
     public let inReplyTo: String?
+    /// True when the index holds this message's reply headers, so no references means "not a reply".
+    public let repliesKnown: Bool
 
     public init(providerThreadID: Int64? = nil, messageID: String? = nil,
-                references: [String] = [], inReplyTo: String? = nil) {
+                references: [String] = [], inReplyTo: String? = nil, repliesKnown: Bool = false) {
+        self.repliesKnown = repliesKnown
         self.providerThreadID = providerThreadID
         self.messageID = Self.normalise(messageID)
         self.references = references.compactMap(Self.normalise)
         self.inReplyTo = Self.normalise(inReplyTo)
     }
 
-    public init(message: MIMEMessage, providerThreadID: Int64? = nil) {
+    public init(message: MIMEMessage, providerThreadID: Int64? = nil, repliesKnown: Bool = false) {
         self.init(providerThreadID: providerThreadID,
                   messageID: message.header("Message-ID"),
                   references: MailReplies.messageIDs(message.header("References") ?? "") ?? [],
-                  inReplyTo: (MailReplies.messageIDs(message.header("In-Reply-To") ?? "") ?? []).first)
+                  inReplyTo: (MailReplies.messageIDs(message.header("In-Reply-To") ?? "") ?? []).first,
+                  repliesKnown: repliesKnown)
     }
 
     /// Header IDs are case-insensitive in practice. Keep angle brackets so a token
@@ -36,6 +41,8 @@ public struct MailConversationHeader: Sendable, Equatable, Hashable {
     }
 
     public var relatedIDs: [String] { references + [inReplyTo].compactMap { $0 } }
+    /// True for a message known not to be a reply.
+    public var standsAlone: Bool { repliesKnown && relatedIDs.isEmpty }
 }
 
 /// A message with the account boundary and the header information needed for grouping.
@@ -92,7 +99,7 @@ public struct MailConversation: Sendable, Equatable, Hashable, Identifiable {
 }
 
 public enum MailConversationGrouping {
-    /// Groups without ever comparing subjects. A provider thread ID groups only within
+    /// Groups without ever comparing subjects. A provider thread ID groups replies, only within
     /// one account. Otherwise connected Message-ID references form a thread.
     public static func group(_ messages: [MailConversationMessage]) -> [MailConversation] {
         guard !messages.isEmpty else { return [] }
@@ -146,9 +153,29 @@ public enum MailConversationGrouping {
             }
         }
 
+        /// Joins each reply in a provider's thread to the messages it names, and returns the replies
+        /// the thread ID must still place. When two separate messages each have replies, the thread
+        /// ID cannot say which one a reply without a loaded original belongs to, so it joins neither.
+        func looseReplies(_ thread: [Int]) -> [Int] {
+            var named: [String: Int] = [:]
+            for index in thread {
+                let header = messages[index].header
+                for id in header.relatedIDs + [header.messageID].compactMap({ $0 }) {
+                    if let other = named[id] { join(other, index) } else { named[id] = index }
+                }
+            }
+            let originals = Set(thread.filter { messages[$0].header.standsAlone }.map(find))
+            let replies = thread.filter { !messages[$0].header.standsAlone }
+            let answered = Set(replies.map(find)).intersection(originals)
+            return answered.count > 1 ? replies.filter { !answered.contains(find($0)) } : replies
+        }
+
         // Provider IDs and duplicate Message-IDs are exact identities. Reference edges are
         // considered below, after these components establish their provider identities.
-        for indices in provider.values {
+        for thread in provider.values {
+            // While one message's reply headers are unknown, it could be the reply that names another.
+            let known = thread.allSatisfy { messages[$0].header.repliesKnown }
+            let indices = known ? looseReplies(thread) : thread
             guard let first = indices.first else { continue }
             for index in indices.dropFirst() { _ = join(first, index) }
         }
@@ -196,7 +223,10 @@ public enum MailConversationGrouping {
             let threads = Set(group.compactMap { $0.header.providerThreadID })
             let value: String
             if let thread = threads.sorted().first {
-                value = "provider:" + String(thread)
+                // One thread can hold several groups. At most one has no original message, so it has
+                // the thread's ID. The others add their original's row.
+                let original = group.filter(\.header.standsAlone).map(\.summary.rowID).min()
+                value = "provider:" + String(thread) + (original.map { ":" + String($0) } ?? "")
             } else {
                 let references = group.flatMap { $0.header.relatedIDs }.sorted()
                 let messageIDs = group.compactMap { $0.header.messageID }.sorted()
@@ -226,7 +256,9 @@ public enum MailConversationGrouping {
                                     header: headers[summary.rowID] ?? MailConversationHeader(
                                         // A non-row conversation value is the provider's thread key
                                         // already carried by the index.
-                                        providerThreadID: summary.conversation != summary.rowID ? summary.conversation : nil),
+                                        providerThreadID: summary.conversation != summary.rowID ? summary.conversation : nil,
+                                        messageID: summary.headerMessageID, references: summary.replyIDs ?? [],
+                                        repliesKnown: summary.replyIDs != nil),
                                     hasAttachments: attachments.contains(summary.rowID))
         })
     }

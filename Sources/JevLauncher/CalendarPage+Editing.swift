@@ -197,6 +197,8 @@ extension CalendarPage {
                 undoChange = allowUndo ? .google(change: change, saved: saved) : nil
                 success()
                 CalendarAlertCenter.shared.invalidate(change, for: account)
+                // The saved copy still has the event as it was.
+                account.dropSavedEvents()
                 changed()
             } catch { editProblem = error.localizedDescription }
         }

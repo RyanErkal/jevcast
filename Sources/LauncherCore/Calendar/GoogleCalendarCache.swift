@@ -12,13 +12,18 @@ public final class GoogleCalendarCache: @unchecked Sendable {
         public let end: Date
         public let calendars: [GoogleCalendarInfo]
         public let events: [GoogleCalendarEvent]
+        /// All-day events are saved as moments in this time zone, so another one would move their day.
+        public let timeZone: String
 
-        public init(identity: UUID, enabledIDs: Set<String>, range: DateInterval, calendars: [GoogleCalendarInfo], events: [GoogleCalendarEvent]) {
+        public init(identity: UUID, enabledIDs: Set<String>, range: DateInterval, calendars: [GoogleCalendarInfo], events: [GoogleCalendarEvent],
+                    timeZone: TimeZone = .current) {
             self.identity = identity; self.enabledIDs = enabledIDs; start = range.start; end = range.end
-            self.calendars = calendars; self.events = events
+            self.calendars = calendars; self.events = events; self.timeZone = timeZone.identifier
         }
 
-        public func covers(_ range: DateInterval) -> Bool { start <= range.start && end >= range.end }
+        public func covers(_ range: DateInterval, in timeZone: TimeZone = .current) -> Bool {
+            start <= range.start && end >= range.end && self.timeZone == timeZone.identifier
+        }
     }
 
     static let maxBytes = 32 * 1024 * 1024
@@ -70,10 +75,13 @@ public final class GoogleCalendarCache: @unchecked Sendable {
     }
 
     /// Returns once the file is gone, so events never outlive the sign-in they came from.
-    public func remove(slot: String) {
-        queue.sync {
-            saved[slot] = nil
-            if let file = file(slot) { try? FileManager.default.removeItem(at: file) }
-        }
+    public func remove(slot: String) { queue.sync { clear(slot) } }
+
+    /// Removes the file in turn, for events that changed rather than ones that must be gone.
+    public func removeSoon(slot: String) { queue.async { self.clear(slot) } }
+
+    private func clear(_ slot: String) {
+        saved[slot] = nil
+        if let file = file(slot) { try? FileManager.default.removeItem(at: file) }
     }
 }

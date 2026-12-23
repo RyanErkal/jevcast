@@ -361,7 +361,7 @@ final class CalendarPage: ObservableObject, LauncherPage {
     private func group() {
         let words = filterText.trimmingCharacters(in: .whitespaces)
         var result: [Date: [Event]] = [:]
-        guard let first = days.first, let last = days.last else { byDay = [:]; return }
+        guard let first = days.first, let last = days.last else { set(\.byDay, [:]); return }
         let calendar = calendar
         // The filter reads the title, place, calendar, people, and notes.
         for event in events where words.isEmpty || CalendarEventFilter.matches(words, fields:
@@ -384,8 +384,6 @@ final class CalendarPage: ObservableObject, LauncherPage {
             if next != selected { selectedEvent = next }
         }
     }
-    func inMonth(_ day: Date) -> Bool { mode != .month || calendar.isDate(day, equalTo: anchor, toGranularity: .month) }
-
     func reload() { load() }
 
     private var cacheKey: String {
@@ -397,17 +395,18 @@ final class CalendarPage: ObservableObject, LauncherPage {
     private func load(refreshGoogle: Bool = false) {
         if calendar.isDateInToday(anchor) { defaults?.removeObject(forKey: "calendarAnchor") }
         else { defaults?.set(anchor, forKey: "calendarAnchor") }
-        work?.cancel(); fetchTask?.cancel(); loading = false
-        errorMessage = nil; problem = nil
-        guard mode != .list || source != .mac else { return }
-        days = computeDays()
+        work?.cancel(); fetchTask?.cancel()
+        // Each value is set only when it differs, so a refresh that finds nothing new draws nothing.
+        set(\.errorMessage, nil); set(\.problem, nil)
+        guard mode != .list || source != .mac else { set(\.loading, false); return }
+        set(\.days, computeDays())
         guard readsEvents else { events = Self.demoEvents(around: anchor); group(); return }
         let macAllowed = EKEventStore.authorizationStatus(for: .event) == .fullAccess
         let readsMac = usesMac && macAllowed, google = usesGoogle ? connectedGoogle : []
         if !readsMac && google.isEmpty {
-            events = []; group(); notice = nil
-            if usesMac && !macAllowed { problem = SourceProblem(text: "Allow Calendar access to see your events.", access: .calendars) }
-            else { errorMessage = GoogleCalendarError.signInRequired.localizedDescription }
+            events = []; group(); set(\.notice, nil); set(\.loading, false)
+            if usesMac && !macAllowed { set(\.problem, SourceProblem(text: "Allow Calendar access to see your events.", access: .calendars)) }
+            else { set(\.errorMessage, GoogleCalendarError.signInRequired.localizedDescription) }
             return
         }
         guard let start = days.first, let last = days.last, let end = calendar.date(byAdding: .day, value: 1, to: last) else { return }
@@ -418,71 +417,88 @@ final class CalendarPage: ObservableObject, LauncherPage {
         let shown = Self.cached(range, key: key)
         if let shown { events = shown; group() }
         let maxAge: TimeInterval? = google.isEmpty ? nil : 120
-        if shown != nil, !refreshGoogle, Self.cached(window, key: key, maxAge: maxAge) != nil { return }
-        if shown == nil, !google.isEmpty { loading = true }
+        if shown != nil, !refreshGoogle, Self.cached(window, key: key, maxAge: maxAge) != nil { set(\.loading, false); return }
+        set(\.loading, shown == nil && !google.isEmpty)
         nonisolated(unsafe) let store = Permissions.events
         let priority: TaskPriority = shown == nil ? .userInitiated : .utility
         let macTask: Task<[Event], Never>? = readsMac ? Task.detached(priority: priority) { Self.fetch(store, window) } : nil
         fetchTask = macTask
+        // What is known now stands in for each source until that source answers: the cached events, or
+        // the ones on screen, such as after a change in one of this Mac's calendars.
+        let seen = Self.within(range, shown ?? events)
         work = Task { @MainActor [weak self] in
-            // Each account's events: what is known now, then what Google sends.
+            enum Part { case saved(Int, GoogleCalendarCache.Snapshot?), mac([Event]), google(Int, Result<[Event], Error>) }
+            var local = readsMac ? seen.filter { $0.accountID == nil } : []
             var parts: [Int: [Event]] = [:]
             for (index, account) in google.enumerated() {
-                if let shown { parts[index] = shown.filter { $0.accountID == account.identity } }
-                else if let saved = await account.savedEvents(covering: range) { parts[index] = Self.events(saved.events, of: account, calendars: saved.calendars) }
+                // Without a calendar you just turned off.
+                let enabled = Set(account.enabledIDs.map(account.destination))
+                let known = seen.filter { $0.accountID == account.identity && $0.calendarID.map(enabled.contains) != false }
+                if shown != nil || !known.isEmpty { parts[index] = known }
             }
-            guard !Task.isCancelled else { return }
-            func combined(_ local: [Event]) -> [Event] { Self.merged(local: local, google: google.indices.flatMap { parts[$0] ?? [] }) }
-            if shown == nil, !parts.isEmpty { self?.show(combined([]), in: range) }
-            let local = await macTask?.value ?? []
-            guard !Task.isCancelled else { return }
-            if shown == nil, !local.isEmpty { self?.show(combined(local), in: range) }
-            var failure: String?
-            await withTaskGroup(of: (Int, Result<[Event], Error>).self) { group in
+            func combined() -> [Event] { Self.merged(local: local, google: google.indices.flatMap { parts[$0] ?? [] }) }
+            var failure: String?, answered: Set<Int> = []
+            // Everything starts at once, and each part shows as it arrives.
+            await withTaskGroup(of: Part.self) { group in
+                if let macTask { group.addTask { .mac(await macTask.value) } }
                 for (index, account) in google.enumerated() {
+                    if parts[index] == nil { group.addTask { .saved(index, await account.savedEvents(covering: range)) } }
                     group.addTask { @MainActor in
-                        do { return (index, .success(try await Self.googleEvents(account, window, refreshCalendars: refreshGoogle, saves: true))) }
-                        catch { return (index, .failure(error)) }
+                        do { return .google(index, .success(try await Self.googleEvents(account, window, refreshCalendars: refreshGoogle, saves: true))) }
+                        catch { return .google(index, .failure(error)) }
                     }
                 }
-                for await (index, result) in group {
+                for await part in group {
                     guard !Task.isCancelled else { return }
-                    switch result {
-                    case .success(let events):
+                    switch part {
+                    case .mac(let events): local = events
+                    case .saved(let index, let saved):
+                        guard let saved, !answered.contains(index) else { continue }
+                        parts[index] = Self.events(saved.events, of: google[index], calendars: saved.calendars)
+                    case .google(let index, .success(let events)):
+                        answered.insert(index)
                         parts[index] = events
-                        // One slow account does not hold back the others.
-                        self?.show(combined(local), in: range)
-                    case .failure(let error):
+                    case .google(let index, .failure(let error)):
                         guard !(error is CancellationError) else { continue }
                         failure = error.localizedDescription
                         // A failed account keeps the events it had. One that must sign in again does not
                         // show its saved events, which would hide that they are old.
-                        if error as? GoogleCalendarError == .signInRequired {
-                            google[index].forgetSavedEvents()
-                            if shown == nil { parts[index] = nil; self?.show(combined(local), in: range) }
-                        }
+                        guard error as? GoogleCalendarError == .signInRequired else { continue }
+                        answered.insert(index)
+                        google[index].forgetSavedEvents()
+                        guard shown == nil else { continue }
+                        parts[index] = nil
                     }
+                    self?.show(combined(), in: range)
                 }
             }
             guard !Task.isCancelled, let self else { return }
-            self.loading = false
-            let found = Self.inOrder(combined(local))
+            self.set(\.loading, false)
+            let found = Self.inOrder(combined())
             if let failure, !readsMac, found.isEmpty, shown == nil {
-                self.events = []; self.group(); self.errorMessage = failure
+                self.events = []; self.group(); self.set(\.errorMessage, failure)
                 return
             }
-            self.notice = failure
+            self.set(\.notice, failure)
             // A failed source is tried again at the next step.
             if failure == nil { Self.store(window, found, key: self.cacheKey) }
             self.show(found, in: range)
         }
+    }
+
+    /// A published value draws the whole calendar again even when it is set to what it already is.
+    private func set<Value: Equatable>(_ value: ReferenceWritableKeyPath<CalendarPage, Value>, _ new: Value) {
+        if self[keyPath: value] != new { self[keyPath: value] = new }
+    }
+    private static func within(_ range: DateInterval, _ events: [Event]) -> [Event] {
+        events.filter { $0.start < range.end && ($0.end > range.start || $0.start >= range.start) }
     }
     private static func inOrder(_ events: [Event]) -> [Event] {
         events.sorted { ($0.allDay ? 0 : 1, $0.start, $0.id) < ($1.allDay ? 0 : 1, $1.start, $1.id) }
     }
     /// Shows the events of the days on screen.
     private func show(_ found: [Event], in range: DateInterval) {
-        events = Self.inOrder(found.filter { $0.start < range.end && ($0.end > range.start || $0.start >= range.start) })
+        events = Self.inOrder(Self.within(range, found))
         group()
     }
     /// Only merge the same iCalendar occurrence. Titles are never event identifiers.
@@ -520,7 +536,7 @@ final class CalendarPage: ObservableObject, LauncherPage {
                 && (maxAge == nil || now.timeIntervalSince(entry.at) < maxAge!)
         }) else { return nil }
         if hit.range == range { return hit.events }
-        return hit.events.filter { $0.start < range.end && ($0.end > range.start || $0.start >= range.start) }
+        return within(range, hit.events)
     }
     private static func store(_ range: DateInterval, _ events: [Event], key: String) {
         cache.removeAll { $0.key == key && $0.range == range }

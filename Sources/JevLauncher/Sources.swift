@@ -25,7 +25,7 @@ protocol UpdatingSource: ThingSource {
 }
 
 /// Why a source shows nothing, with the button that fixes it.
-struct SourceProblem: LocalizedError {
+struct SourceProblem: LocalizedError, Equatable {
     let text: String
     var access: SourceAccess?
     var errorDescription: String? { text }

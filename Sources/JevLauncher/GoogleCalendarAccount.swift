@@ -195,6 +195,8 @@ final class GoogleCalendarAccount: ObservableObject {
     }
 
     func forgetSavedEvents() { cache?.remove(slot: slot) }
+    /// The same without waiting for the file: any later read comes after it.
+    func dropSavedEvents() { cache?.removeSoon(slot: slot) }
 
     /// Keeps `events` for the next opening. Only a window with today in it: that is where Calendar opens.
     func saveEvents(_ events: [GoogleCalendarEvent], in range: DateInterval, now: Date = Date()) {

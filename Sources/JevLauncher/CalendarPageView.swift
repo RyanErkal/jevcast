@@ -34,13 +34,7 @@ struct CalendarPageView: View {
             } else {
                 GeometryReader { geometry in
                     HStack(spacing: 0) {
-                        VStack(spacing: 0) {
-                            switch page.mode {
-                            case .month: month
-                            case .list: googleList
-                            case .day, .threeDays, .week: CalendarTimeGrid(page: page)
-                            }
-                        }
+                        CalendarGrid(state: CalendarGridState(page), page: page).equatable()
                         .frame(maxWidth: .infinity)
                         .disabled(page.hasUnsavedChanges)
                         if page.editing != nil {
@@ -184,78 +178,6 @@ struct CalendarPageView: View {
         .buttonStyle(.plain).font(.system(size: 12, weight: .medium))
         .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(0.06)))
     }
-
-    private var month: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                ForEach(page.days.prefix(7), id: \.self) { day in
-                    Text(day.formatted(.dateTime.weekday(.abbreviated)).uppercased())
-                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary).frame(maxWidth: .infinity)
-                }
-            }.padding(.vertical, 7)
-            Divider()
-            let weeks = stride(from: 0, to: page.days.count, by: 7).map { Array(page.days[$0..<min($0 + 7, page.days.count)]) }
-            ForEach(weeks, id: \.first) { week in
-                HStack(spacing: 0) {
-                    ForEach(week, id: \.self) { day in
-                        monthDay(day)
-                        if day != week.last { Divider() }
-                    }
-                }.frame(maxHeight: .infinity)
-                if week.first != weeks.last?.first { Divider() }
-            }
-        }
-    }
-
-    private func monthDay(_ day: Date) -> some View {
-        let events = page.events(on: day)
-        let today = Calendar.current.isDateInToday(day)
-        return VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                Spacer()
-                Button(day.formatted(.dateTime.day())) { page.showDay(day) }
-                    .buttonStyle(.plain).font(.system(size: 12, weight: today ? .semibold : .medium)).monospacedDigit()
-                    .foregroundStyle(today ? Color.white : .primary)
-                    .frame(width: 23, height: 23)
-                    .background(Circle().fill(today ? Color.accentColor : .clear))
-            }
-            ForEach(events.prefix(3)) { event in
-                CalendarEventButton(event: event, selected: page.selectedEvent?.id == event.id) { page.select(event) }.frame(height: 20)
-            }
-            if events.count > 3 {
-                Button("+\(events.count - 3) more") { page.showDay(day) }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-        }.padding(5).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).opacity(page.inMonth(day) ? 1 : 0.5)
-    }
-
-    private var googleList: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
-                if page.displayedEvents.isEmpty { Text(page.loading ? "Loading events…" : "No events in this week.").foregroundStyle(.secondary).padding() }
-                ForEach(page.days, id: \.self) { day in
-                    let events = page.events(on: day)
-                    if !events.isEmpty {
-                        Text(day.formatted(.dateTime.weekday(.wide).day().month(.wide))).font(.headline).padding(.top, 8)
-                        ForEach(events) { event in
-                            Button { page.select(event) } label: {
-                                HStack(spacing: 12) {
-                                    RoundedRectangle(cornerRadius: 2).fill(event.color).frame(width: 4)
-                                    Text(event.allDay ? "All day" : event.start.formatted(date: .omitted, time: .shortened)).foregroundStyle(.secondary).frame(width: 78, alignment: .leading)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(event.title).fontWeight(.medium)
-                                        Text([event.calendarName, event.location].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    if event.meetingURL != nil { Image(systemName: "video") }
-                                }.padding(10).background(RoundedRectangle(cornerRadius: 7).fill(event.color.opacity(page.selectedEvent?.id == event.id ? 0.22 : 0.08)))
-                            }.buttonStyle(.plain).accessibilityAddTraits(page.selectedEvent?.id == event.id ? .isSelected : [])
-                        }
-                    }
-                }
-            }.padding(16)
-        }
-    }
 }
 
 /// Which calendars show: every source together, this Mac only, or Google only; each Google
@@ -313,7 +235,7 @@ private struct CalendarAccountControls: View {
     }
 }
 
-struct CalendarEventButton: View {
+struct CalendarEventButton: View, Equatable {
     /// `title` alone, for Month and all-day rows; `line` adds the start time after the title, for
     /// short events; `block` puts the time range under the title.
     enum Style { case title, line, block }
@@ -324,7 +246,12 @@ struct CalendarEventButton: View {
     /// The room across, when the caller knows it. A narrow event, as in Week, drops what does not
     /// fit before it cuts the title: the call mark first, then the time.
     var width: CGFloat?
+    /// Selects `event`, so two buttons that show the same do the same.
     let select: () -> Void
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.selected == b.selected && a.style == b.style && a.fillsHeight == b.fillsHeight && a.width == b.width && a.event == b.event
+    }
 
     @State private var hovered = false
     private var narrow: Bool { (width ?? .infinity) < 96 }

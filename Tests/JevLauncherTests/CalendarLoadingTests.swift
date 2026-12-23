@@ -134,6 +134,59 @@ final class CalendarLoadingTests: XCTestCase {
         XCTAssertEqual(titles(next), ["Planning"]); XCTAssertNil(next.errorMessage)
     }
 
+    func testARefreshThatFindsTheSameEventsDrawsNothing() async throws {
+        let defaults = makeDefaults(), reply = Reply("Planning")
+        let page = page(defaults, [account("", reply, defaults, identity: UUID(), cache: nil)])
+        page.opened(); defer { page.closed(handingOff: false) }
+        try await wait("the first load") { !page.loading && self.titles(page) == ["Planning"] }
+        var changes = 0
+        let watch = page.objectWillChange.sink { changes += 1 }
+        let requests = reply.requests
+        page.refresh()
+        try await wait("the refresh") { reply.requests > requests }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(changes, 0)
+        reply.title = "Planning, moved"
+        page.refresh()
+        try await wait("the change") { self.titles(page) == ["Planning, moved"] }
+        XCTAssertGreaterThan(changes, 0)
+        watch.cancel()
+    }
+
+    func testEventsOnScreenStayWhileTheyAreReadAgain() async throws {
+        let defaults = makeDefaults(), reply = Reply("Planning"), cache = GoogleCalendarCache(folder: folder)
+        let google = account("", reply, defaults, identity: UUID(), cache: cache)
+        let page = page(defaults, [google])
+        page.opened(); defer { reply.held = false; page.closed(handingOff: false) }
+        try await wait("the first load") { !page.loading && self.titles(page) == ["Planning"] }
+        // As after an edit: nothing in memory, and the saved copy is out of date.
+        CalendarPage.clearCache(); google.dropSavedEvents()
+        reply.title = "Planning, moved"; reply.held = true
+        page.reload()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(titles(page), ["Planning"])
+        let saved = await cache.read(slot: "")
+        XCTAssertNil(saved, "Opening again never shows the event as it was")
+        reply.held = false
+        try await wait("the change") { self.titles(page) == ["Planning, moved"] }
+    }
+
+    func testOnlyWhatTheDaysShowDrawsThemAgain() async throws {
+        let defaults = makeDefaults()
+        let page = page(defaults, [account("", Reply("Planning"), defaults, identity: UUID(), cache: nil)])
+        page.opened(); defer { page.closed(handingOff: false) }
+        try await wait("the first load") { !page.loading && self.titles(page) == ["Planning"] }
+        let before = CalendarGridState(page)
+        page.saving = true; page.editProblem = "Add a title."
+        var draft = CalendarEventDraft.new(on: Date(), minute: 600)
+        page.editing = CalendarEditing(draft: draft)
+        draft.title = "Lunch"; page.editing?.draft = draft
+        XCTAssertEqual(CalendarGridState(page), before, "Typing in the editor leaves the events alone")
+        page.editing = nil
+        page.select(try XCTUnwrap(page.displayedEvents.first))
+        XCTAssertNotEqual(CalendarGridState(page), before)
+    }
+
     func testDisconnectingRemovesTheSavedEventsAndAnotherSignInNeverSeesThem() async throws {
         let defaults = makeDefaults(), identity = UUID(), cache = GoogleCalendarCache(folder: folder)
         let mine = account("", Reply("Private"), defaults, identity: identity, cache: cache)

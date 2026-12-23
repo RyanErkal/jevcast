@@ -56,7 +56,8 @@ struct CalendarPageView: View {
                                 .transition(.move(edge: .trailing).combined(with: .opacity))
                         }
                     }
-                    .animation(reduceMotion || UISnapshots.directory != nil ? nil : .easeOut(duration: 0.16), value: page.selectedEvent?.id)
+                    // Only the details coming and going move. From one event to the next, every frame would draw all of their text again.
+                    .animation(reduceMotion || UISnapshots.directory != nil ? nil : .easeOut(duration: 0.16), value: page.selectedEvent == nil)
                     .animation(reduceMotion || UISnapshots.directory != nil ? nil : .easeOut(duration: 0.16), value: page.editing != nil)
                 }
             }

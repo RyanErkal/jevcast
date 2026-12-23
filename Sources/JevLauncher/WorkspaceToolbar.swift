@@ -8,6 +8,8 @@ enum WorkspaceLayout {
 /// Fixed-size groups keep the hit areas stable when search starts or the window resizes.
 struct WorkspaceTabs: View {
     let current: ViewID?
+    /// False shows only the symbols, for a panel with one row of controls.
+    var titles = true
     let change: (ViewID) -> Void
 
     var body: some View {
@@ -18,18 +20,19 @@ struct WorkspaceTabs: View {
                     HStack(spacing: 6) {
                         Image(systemName: active && tab == .mail ? "envelope.fill" : tab.symbol)
                             .foregroundStyle(active ? Color.accentColor : .secondary)
-                        Text(tab.title)
+                        if titles { Text(tab.title) }
                     }
-                    .font(.system(size: 12.5, weight: .medium))
-                    .padding(.horizontal, 11).frame(height: 28)
+                    .font(.system(size: titles ? 12.5 : 13, weight: .medium))
+                    .padding(.horizontal, titles ? 11 : 0).frame(width: titles ? nil : 33, height: 28)
                 }
-                .buttonStyle(WorkspaceButtonStyle(selected: active))
+                .buttonStyle(WorkspaceButtonStyle(selected: active, radius: titles ? 7 : 14))
+                .accessibilityLabel(tab.title)
                 .accessibilityAddTraits(active ? .isSelected : [])
                 .help(active ? tab.title : "Show " + tab.title)
             }
         }
-        .padding(3)
-        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+        .padding(titles ? 3 : 2)
+        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: titles ? 10 : 16))
         .fixedSize()
     }
 }
@@ -70,33 +73,42 @@ struct WorkspaceSearch: View {
     @ObservedObject var state: WorkspaceSearchState
     let focus: () -> Void
     let clear: () -> Void
+    var width: CGFloat = 284
+    /// Rounded ends, as the groups beside it in a shared row have.
+    var capsule = false
+    /// Too narrow for a field: only the magnifying glass shows, and a click opens the field.
+    private var closed: Bool { width < 100 }
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: capsule ? 16 : 9, style: .continuous) }
 
     var body: some View {
         HStack(spacing: 7) {
             Image(systemName: "magnifyingglass").font(.system(size: 13, weight: .medium))
-                .foregroundStyle(state.active ? Color.accentColor : .secondary)
+                .foregroundStyle(state.active || (closed && state.filled) ? Color.accentColor : .secondary)
                 .accessibilityHidden(true)
-            SearchEditor(field: field).frame(height: 17)
+            // The field stays in the window while closed, so ⌘F can always focus it.
+            SearchEditor(field: field).frame(height: 17).frame(maxWidth: closed ? 0 : .infinity).opacity(closed ? 0 : 1)
                 .overlay(alignment: .leading) {
-                    if !state.filled && !state.active {
+                    if !state.filled && !state.active && !closed {
                         Text(prompt).font(.system(size: 13)).foregroundStyle(.secondary)
                             .padding(.leading, 2).allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
-            if state.filled {
+            if state.filled && !closed {
                 Button(action: clear) {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                 }.buttonStyle(.plain).accessibilityLabel("Clear search").help("Clear search (Esc)")
-            } else if !state.active {
+            } else if !state.active && !closed {
                 ShortcutCap("⌘F")
             }
         }
-        .padding(.leading, 11).padding(.trailing, 7).frame(width: 284, height: 32)
-        .background(Color.primary.opacity(state.active ? 0.08 : 0.05), in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(state.active ? Color.accentColor : Color.primary.opacity(0.09)))
+        .padding(.leading, closed ? 9 : 11).padding(.trailing, closed ? 0 : 7).frame(width: width, height: 32, alignment: .leading)
+        .background(Color.primary.opacity(state.active ? 0.08 : 0.05), in: shape)
+        .overlay(shape.strokeBorder(state.active ? Color.accentColor : Color.primary.opacity(0.09)))
         .contentShape(Rectangle())
         .onTapGesture { if !state.active { focus() } }
-        .help("Search (⌘F)")
+        .help(closed && state.filled ? "Searching for “\(field.stringValue)” (⌘F)" : "Search (⌘F)")
+        .accessibilityElement(children: .contain)
+        .accessibilityAction { if !state.active { focus() } }
     }
 
     private struct SearchEditor: NSViewRepresentable {
@@ -119,11 +131,12 @@ struct ShortcutCap: View {
 
 struct WorkspaceButtonStyle: ButtonStyle {
     var selected = false
+    var radius: CGFloat = 7
     @Environment(\.colorScheme) private var scheme
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         configuration.label
             .foregroundStyle(selected || hovering ? Color.primary : .primary.opacity(0.8))
             .background {

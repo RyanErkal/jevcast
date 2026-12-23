@@ -65,20 +65,23 @@ struct MailReaderToolbar: View {
     @Binding var zoom: Double
     @Binding var fitsWidth: Bool
     @Binding var prefersPlain: Bool
+    @Environment(\.workspaceBarInsets) private var bar
     @State private var exporting = false
     @State private var related: MailSummary?
 
     var body: some View {
         let items = model.readerToolbarItems(features: features, canExpand: expanded != nil)
-        HStack(spacing: 7) {
-            ForEach(items, id: \.self) { item in
-                control(item)
-                if item == .more && exporting { ProgressView().controlSize(.small) }
-                if item == .more { Spacer(minLength: 4) }
-            }
+        HStack(spacing: WorkspaceBar.gap) {
+            HStack(spacing: 0) { ForEach(items.filter { $0 != .expand }, id: \.self) { control($0) } }.workspaceCapsule()
+            if exporting { ProgressView().controlSize(.small) }
+            Spacer(minLength: 0)
+            if items.contains(.expand) { control(.expand).workspaceCapsule() }
         }
-        .buttonStyle(MailIconButtonStyle()).font(.system(size: 14))
-        .padding(.horizontal, 15).frame(height: WorkspaceLayout.controlsHeight)
+        .buttonStyle(MailIconButtonStyle(inBar: true)).font(.system(size: 13.5))
+        .opacity(bar.covered ? 0 : 1).disabled(bar.covered).accessibilityHidden(bar.covered)
+        // Hidden under an open search, the controls need no room, so the message keeps its width.
+        .padding(.leading, max(13, bar.leading)).padding(.trailing, bar.covered ? 13 : max(13, bar.trailing))
+        .workspaceBarRow()
         .sheet(item: $related) { row in MailRelatedMessages(model: model, origin: row) }
     }
 
@@ -218,7 +221,7 @@ struct MailReaderToolbar: View {
                 Button("Delete All from \(model.selected?.sender ?? "Sender")", role: .destructive) { model.deleteAllFromSender() }
             }
             if !NativeMailCenter.isActive { Button("Open in Mail") { model.openInMail() } }
-        } label: { Image(systemName: "ellipsis.circle") }
+        } label: { Image(systemName: "ellipsis") }
         .menuIndicator(.hidden).fixedSize()
     }
 

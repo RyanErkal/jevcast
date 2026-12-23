@@ -5,11 +5,15 @@ extension MailError {
     /// uncertain because the server may have applied it before the connection ended.
     var canQueueOffline: Bool {
         switch self {
-        case .serverClosed, .idleUnsupported: return true
+        case .serverClosed, .idleUnsupported, .signInUnavailable: return true
         case .commandFailed(_, let status, _): return status == .bad || status == .bye
         default: return false
         }
     }
+
+    /// The server answered before any command of the change was sent, so even a move is safe to
+    /// send later.
+    var provesNothingSent: Bool { if case .signInUnavailable = self { return true }; return false }
 }
 
 extension MailAccountSync {
@@ -100,6 +104,10 @@ extension MailAccountSync {
             let source: (location: NativeMailStore.Location, box: NativeMailStore.Mailbox)
             do {
                 source = try await validateOfflineSource(action)
+            } catch let error as MailError where error.provesNothingSent {
+                // Every other change would only ask the busy server to sign in again.
+                await keepPending(working, error)
+                return
             } catch {
                 if action.kind == .move || action.kind == .archive {
                     await markOfflineReview(working, text: error.localizedDescription)
@@ -152,6 +160,9 @@ extension MailAccountSync {
                     await signal.post(MailSyncRequest(mailboxes: [destination.rowID]))
                     try await store.removeOfflineAction(action.id)
                 }
+            } catch let error as MailError where error.provesNothingSent {
+                await keepPending(working, error)
+                return
             } catch MailError.uidValidityChanged(let mailbox) {
                 await markOfflineReview(working, text: "The server changed " + mailbox + "'s identity. Open the message and choose the action again.")
             } catch {
@@ -166,6 +177,12 @@ extension MailAccountSync {
                 }
             }
         }
+    }
+
+    private func keepPending(_ action: MailOfflineAction, _ error: Error) async {
+        var waiting = action
+        waiting.state = .pending; waiting.lastError = error.localizedDescription; waiting.updatedAt = Date()
+        _ = await persistOfflineAction(waiting)
     }
 
     private func isTransientOffline(_ error: Error) -> Bool {

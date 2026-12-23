@@ -16,6 +16,8 @@ final class FakeIMAPServer: @unchecked Sendable {
     var capabilities = ["IMAP4rev1", "LITERAL+", "UIDPLUS", "MOVE", "IDLE", "ESEARCH", "AUTH=PLAIN", "SASL-IR", "CONDSTORE", "ENABLE"]
     var mailboxes: [Mailbox] = []
     var password = "app-password"
+    /// Answers every sign-in with this NO text, such as "[UNAVAILABLE] Try again later".
+    var signInRefusal: String?
     var modSeq: UInt64 = 100
     /// Like Yahoo: without UIDONLY a mailbox shows only its newest this-many messages.
     var visibleLimit: Int?
@@ -242,6 +244,7 @@ final class FakeIMAPTransport: MailTransport, @unchecked Sendable {
             send("* ENABLED \(asked.joined(separator: " "))\r\n\(tag) OK enabled\r\n")
         case "NOOP": send("\(tag) OK noop\r\n")
         case "LOGOUT": send("* BYE bye\r\n\(tag) OK logout\r\n")
+        case "AUTHENTICATE" where server.signInRefusal != nil, "LOGIN" where server.signInRefusal != nil: send("\(tag) NO \(server.signInRefusal ?? "")\r\n")
         case "AUTHENTICATE":
             let payload = args.count > 1 ? Data(base64Encoded: args[1].text ?? "") : nil
             let parts = payload.map { String(decoding: $0, as: UTF8.self).split(separator: "\u{0}", omittingEmptySubsequences: false) } ?? []

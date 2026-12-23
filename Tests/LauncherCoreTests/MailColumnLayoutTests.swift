@@ -16,6 +16,8 @@ final class MailColumnLayoutTests: XCTestCase {
         let hidden = MailColumnLayout.resolve(total: 980, showsSidebar: false, listFraction: 0.36)
         XCTAssertEqual(hidden.sidebar, 0)
         XCTAssertEqual(hidden.reader, 980 - hidden.list - 1, "One divider without the sidebar")
+        let narrow = MailColumnLayout.resolve(total: 860, showsSidebar: false, listFraction: 0.26, customList: 240)
+        XCTAssertEqual(narrow.list, 340, "Room for the panel's switch above the list")
     }
 
     func testADraggedWidthReplacesTheDefault() {

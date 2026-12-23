@@ -71,6 +71,7 @@ public struct SMTPClient: Sendable {
                 try await session.hello()
             }
             do { try await authenticate(session) }
+            catch MailError.smtp(let code, let text) where (400...499).contains(code) { throw MailError.signInUnavailable(text) }
             catch MailError.smtp { throw MailError.signInFailed("Check the sign-in details and the account's SMTP access.") }
             catch MailError.unexpected { throw MailError.signInFailed("The outgoing server did not complete sign-in.") }
             return session
@@ -103,6 +104,8 @@ public struct SMTPClient: Sendable {
             if answer.code == 334 { answer = try await session.command("", secret: true) }
             reply = answer
         }
+        // 4xx is a temporary failure, such as 454, not a refused password (RFC 4954).
+        if (400...499).contains(reply.code) { throw MailError.signInUnavailable(reply.text) }
         guard reply.code == 235 else { throw MailError.signInFailed("Check the sign-in details and the account's SMTP access.") }
     }
 

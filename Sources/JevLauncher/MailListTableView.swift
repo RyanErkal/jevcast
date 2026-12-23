@@ -129,6 +129,7 @@ struct MailListTableView: View, Equatable {
                         // One wash per selected row, drawn here; the table's own is off.
                         .listRowBackground(MailListWash.background(wash))
                         .listRowSeparator(.hidden)
+                        .modifier(swipe(line))
                         .selectionDisabled(line.isLabel)
                         .tag(line.id)
                         // Not .onDrag: on a List row it takes the mouse click, so a click selects nothing.
@@ -173,6 +174,13 @@ struct MailListTableView: View, Equatable {
 
     private func wash(_ line: MailListLine) -> MailRowHighlight {
         line.id == state.focused ? .focused : state.selected.contains(line.id) ? .member : .none
+    }
+
+    /// A date label has no swipes.
+    private func swipe(_ line: MailListLine) -> MailRowSwipe {
+        guard case .row(let conversation) = line else { return MailRowSwipe(actions: [], unread: false) { _ in } }
+        let latest = conversation.latest.summary
+        return MailRowSwipe(actions: state.meta.hoverActions(latest), unread: !latest.read) { model.runRowAction($0, on: [latest.rowID], page: page) }
     }
 
     @ViewBuilder private var footer: some View {

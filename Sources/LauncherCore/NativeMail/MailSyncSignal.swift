@@ -65,6 +65,8 @@ actor MailSyncSignal {
 /// How much sync reads and how often. Sync keeps only what the mail view shows: the newest mail
 /// of the inbox and of folders you open. Older mail is read when the list scrolls to it.
 public struct MailSyncPolicy: Sendable {
+    /// The first wait after the server says it is too busy to sign in. It doubles, up to an hour.
+    var signInWait: TimeInterval = 300
     /// Newest messages read in a mailbox never synced before.
     public var firstInbox = 500
     public var firstOther = 200

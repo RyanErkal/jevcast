@@ -13,6 +13,7 @@ enum WorkspaceSnapshots {
             ("window-mail", MailSnapshots.statusPage(MailSnapshots.workspace()), .init(width: 1250, height: 780)),
             ("window-mail-compact", MailSnapshots.statusPage(MailSnapshots.workspace()), .init(width: 860, height: 580)),
             ("window-mail-light", MailSnapshots.statusPage(MailSnapshots.workspace()), .init(width: 1100, height: 710)),
+            ("window-mail-large", MailSnapshots.statusPage(MailSnapshots.workspace()), .init(width: 1530, height: 950)),
             ("window-mail-actions", MailSnapshots.statusPage(MailSnapshots.workspace()), .init(width: 980, height: 650)),
             ("window-calendar", calendar, .init(width: 1250, height: 780)),
             ("window-calendar-compact", calendar, .init(width: 860, height: 580))

@@ -94,6 +94,11 @@ public actor NativeMailEngine {
         await syncs[id]?.request(.everything)
     }
 
+    /// The user's Retry Sync: also ends the wait for a server that limits sign-ins.
+    public func retryAccount(_ id: String) async {
+        await syncs[id]?.retryNow()
+    }
+
     /// Reads one older batch of a mailbox when its list reaches the end of what this Mac has.
     /// Returns whether the server holds older mail still.
     public func loadOlder(_ mailboxRowID: Int64) async throws -> Bool {

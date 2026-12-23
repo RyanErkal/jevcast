@@ -627,12 +627,10 @@ final class LauncherModel: ObservableObject {
     }
     /// A running app named in the query, such as "Safari" in "safari left half".
     func namedTarget(in query: String, aliasesByApp: [String: [String]]? = nil) -> NSRunningApplication? {
-        let apps = catalogue.runningApplications.filter { $0.processIdentifier != getpid() }
+        let apps = catalogue.runningNames
         let aliasesByApp = aliasesByApp ?? self.aliasesByApp
-        let names = apps.map { app in
-            (name: app.localizedName ?? "", aliases: app.bundleURL.map { aliasesByApp["app:" + $0.path] ?? [] } ?? [])
-        }
-        return Self.namedTargetIndex(in: query, apps: names).map { apps[$0] }
+        let names = apps.map { (name: $0.name, aliases: $0.path.map { aliasesByApp["app:" + $0] ?? [] } ?? []) }
+        return Self.namedTargetIndex(in: query, apps: names).map { apps[$0].app }
     }
     private nonisolated static let vendorPrefixes = ["google ", "microsoft ", "adobe ", "apple ", "jetbrains "]
     /// Index of the longest-named app whose name, short name, or alias appears as whole words in `query`.

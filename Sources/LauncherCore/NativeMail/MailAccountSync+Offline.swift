@@ -5,15 +5,20 @@ extension MailError {
     /// uncertain because the server may have applied it before the connection ended.
     var canQueueOffline: Bool {
         switch self {
-        case .serverClosed, .idleUnsupported, .signInUnavailable: return true
+        case .serverClosed, .idleUnsupported, .signInUnavailable, .changeNotSent: return true
         case .commandFailed(_, let status, _): return status == .bad || status == .bye
         default: return false
         }
     }
 
-    /// The server answered before any command of the change was sent, so even a move is safe to
-    /// send later.
-    var provesNothingSent: Bool { if case .signInUnavailable = self { return true }; return false }
+    /// The sign-in or the connection failed before any command of the change was sent, so even a
+    /// move is safe to send later.
+    var provesNothingSent: Bool {
+        switch self {
+        case .signInUnavailable, .changeNotSent: return true
+        default: return false
+        }
+    }
 }
 
 extension MailAccountSync {
@@ -104,8 +109,8 @@ extension MailAccountSync {
             let source: (location: NativeMailStore.Location, box: NativeMailStore.Mailbox)
             do {
                 source = try await validateOfflineSource(action)
-            } catch let error as MailError where error.provesNothingSent {
-                // Every other change would only ask the busy server to sign in again.
+            } catch let error where (error as? MailError)?.provesNothingSent == true || IMAPClient.isConnectionError(error) {
+                // Only reads so far, so the change is not sent. Every other one would fail the same way.
                 await keepPending(working, error)
                 return
             } catch {
@@ -147,16 +152,18 @@ extension MailAccountSync {
                           let destination = mailboxes.first(where: { $0.name == destinationName }) else {
                         throw MailError.notFound("The queued destination folder is no longer available.")
                     }
-                    let destinationInfo = try await actionClient.select(destination.name)
+                    let destinationInfo: IMAPClient.MailboxInfo
+                    do { destinationInfo = try await actionClient.select(destination.name) }
+                    catch let error where IMAPClient.isConnectionError(error) { throw MailError.changeNotSent(error.localizedDescription) }
                     if let destinationValidity = action.destinationUIDValidity,
                        destinationValidity != destinationInfo.uidValidity {
                         throw MailError.uidValidityChanged(mailbox: destination.name)
                     }
-                    try await actionClient.move(uids: IMAPSequenceSet([action.uid]), to: destination.name,
-                                                in: source.location.mailbox.name, validity: action.uidValidity)
+                    let copied = try await actionClient.move(uids: IMAPSequenceSet([action.uid]), to: destination.name,
+                                                             in: source.location.mailbox.name, validity: action.uidValidity)
                     try await store.adjustServerCounts(destination.rowID, total: 1, unread: source.location.read ? 0 : 1)
-                    try await store.remove(uids: [action.uid], from: source.location.mailbox.rowID,
-                                            protectFromStaleSync: true, uidValidity: action.uidValidity)
+                    try await store.finishMove(uids: [action.uid], from: source.location.mailbox.rowID, uidValidity: action.uidValidity,
+                                               to: destination.rowID, copied: copied)
                     await signal.post(MailSyncRequest(mailboxes: [destination.rowID]))
                     try await store.removeOfflineAction(action.id)
                 }

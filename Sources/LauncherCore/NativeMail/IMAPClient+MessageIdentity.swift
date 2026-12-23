@@ -14,11 +14,23 @@ extension IMAPClient {
         guard MailServerDraftSupport.validMessageID(messageID) else {
             throw MailError.notFound("This saved message has an invalid Message-ID.")
         }
+        let result = try await findMessageIDs([messageID], in: mailbox, validity: validity, before: upper, after: lower)
+        if let found = result.found[messageID] { return found }
+        guard result.complete else {
+            throw MailError.notFound("Jevcast could not safely check all of Sent. Open Sent and try again; no copy was added.")
+        }
+        return []
+    }
 
+    /// The same walk for several Message-IDs at once. An ID leaves the walk at the first range that
+    /// has it. `complete` is false when an ID that was not found could still be in older mail.
+    func findMessageIDs(_ messageIDs: [String], in mailbox: String, validity: UInt32, before upper: UInt32,
+                        after lower: UInt32? = nil) async throws -> (found: [String: [UInt32]], complete: Bool) {
+        var remaining = messageIDs, found: [String: [UInt32]] = [:]
         let info = try await select(mailbox)
         guard info.uidValidity == validity else { throw MailError.uidValidityChanged(mailbox: mailbox) }
         let floor = max(1, lower ?? 1)
-        guard upper > floor else { return [] }
+        guard upper > floor else { return ([:], true) }
 
         // Keep every SEARCH/FETCH below both the advertised limit and our own command bound.
         // A malformed MESSAGELIMIT=0 must not produce a zero-width range or a busy loop.
@@ -44,30 +56,33 @@ extension IMAPClient {
             let low = max(first, ceiling > step ? ceiling - step : first)
             let high = ceiling - 1
             let width = UInt64(high) - UInt64(low) + 1
-            let matches: [UInt32]
+            let matches: [String: [UInt32]]
             do {
-                matches = try await exactMessageID(messageID, low: low, high: high, in: mailbox, validity: validity)
+                matches = try await exactMessageIDs(remaining, low: low, high: high, in: mailbox, validity: validity)
             } catch MailError.commandFailed(_, .no, _) where step > 1 {
                 // Some servers advertise a generous limit but still reject a range. Halve the
                 // next command instead of treating a refusal as proof that no copy exists.
                 step = max(1, step / 2)
                 continue
             }
-            if !matches.isEmpty { return matches }
+            found.merge(matches) { first, _ in first }
+            remaining.removeAll { matches[$0] != nil }
+            if remaining.isEmpty { return (found, true) }
             scanned += width
             ceiling = low
         }
-        let complete = first == floor && !limitedRecentView && scanned <= UInt64(scanLimit)
-        guard complete else {
-            throw MailError.notFound("Jevcast could not safely check all of Sent. Open Sent and try again; no copy was added.")
-        }
-        return []
+        return (found, first == floor && !limitedRecentView && scanned <= UInt64(scanLimit))
     }
 
-    private func exactMessageID(_ messageID: String, low: UInt32, high: UInt32, in mailbox: String, validity: UInt32) async throws -> [UInt32] {
+    private func exactMessageIDs(_ messageIDs: [String], low: UInt32, high: UInt32, in mailbox: String, validity: UInt32) async throws -> [String: [UInt32]] {
         let candidates = try await exclusive {
             try await ensureSelected(mailbox, validity: validity)
-            let reply = try await execute(IMAPCommand("UID SEARCH").raw("UID \(low):\(high) HEADER Message-ID").string(messageID))
+            var command = IMAPCommand("UID SEARCH").raw("UID \(low):\(high)")
+            // "OR a OR b c": every key but the last is one side of an OR.
+            for (index, id) in messageIDs.enumerated() {
+                command = command.raw((index < messageIDs.count - 1 ? "OR " : "") + "HEADER Message-ID").string(id)
+            }
+            let reply = try await execute(command)
             var candidates: [UInt32] = []
             for item in reply.untagged {
                 if case .search(let values, _) = item { candidates += values }
@@ -75,7 +90,7 @@ extension IMAPClient {
             }
             return Array(Set(candidates.filter { $0 >= low && $0 <= high })).sorted()
         }
-        guard !candidates.isEmpty else { return [] }
+        guard !candidates.isEmpty else { return [:] }
         try Task.checkCancellation()
         let fetched = try await fetch(uids: IMAPSequenceSet(candidates),
                                       items: "(UID BODY.PEEK[HEADER.FIELDS (Message-ID)])",
@@ -91,19 +106,20 @@ extension IMAPClient {
         guard !duplicateUID, fetchedByUID.count == candidateSet.count, Set(fetchedByUID.keys) == candidateSet else {
             throw MailError.notFound("The server did not return every candidate header, so Jevcast could not safely check Sent.")
         }
-        var matches: [UInt32] = []
+        let wanted = Set(messageIDs)
+        var matches: [String: [UInt32]] = [:]
         for uid in candidates {
             guard let header = fetchedByUID[uid]?.header else {
                 throw MailError.notFound("The server returned an unreadable Message-ID header, so Jevcast could not safely check Sent.")
             }
             var raw = header
             raw.append(contentsOf: Data("\r\n\r\n".utf8))
-            guard let parsed = MIMEMessage.parse(raw), parsed.header("Message-ID") != nil else {
+            guard let parsed = MIMEMessage.parse(raw), let id = parsed.header("Message-ID") else {
                 throw MailError.notFound("The server returned an unreadable Message-ID header, so Jevcast could not safely check Sent.")
             }
             // SEARCH is only a candidate filter. A valid, different header is a safe
             // non-match, such as when a server searched Message-ID as a substring.
-            if parsed.header("Message-ID") == messageID { matches.append(uid) }
+            if wanted.contains(id) { matches[id, default: []].append(uid) }
         }
         return matches
     }

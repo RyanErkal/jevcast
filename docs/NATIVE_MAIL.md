@@ -79,6 +79,13 @@ an action fails. Queued sends and changes stop if their source changes.
   inside the server's MESSAGELIMIT. Yahoo refuses a UID SEARCH that would find
   more than 1000 messages. A refused range is halved. CHANGEDSINCE is used only
   when the server offers CONDSTORE. Yahoo reports a mod-sequence without it.
+- A change that must not run twice, such as a move, first makes sure the
+  connection still answers (`IMAPClient.changing`). A move that never left this
+  Mac waits and is sent once after a reconnect; only one whose answer was lost
+  is held for review.
+- Several selected messages change together, up to 200 per command. When the
+  server gives the moved messages' new UIDs (COPYUID), their bodies and search
+  text move with them on this Mac, so they are not downloaded again.
 - Moves use IMAP MOVE or UIDPLUS with a targeted UID EXPUNGE. A server with
   neither is refused before any copy or flag change. No mailbox-wide EXPUNGE or
   CLOSE exists. Delete moves to one selected Trash folder. A permanent delete

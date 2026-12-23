@@ -54,7 +54,7 @@ public actor MailAccountSync {
         gate = MailSignInGate(base: policy.signInWait)
         let imap = IMAPClient.Settings(server: account.imap, username: account.imapUsername)
         syncClient = IMAPClient(settings: imap, credential: credential, transport: transport, gate: gate)
-        actionClient = IMAPClient(settings: imap, credential: credential, transport: transport, gate: gate)
+        actionClient = IMAPClient(settings: imap, credential: credential, transport: transport, quietLimit: policy.quietLimit, gate: gate)
         idleClient = IMAPClient(settings: imap, credential: credential, transport: transport, gate: gate)
         smtp = SMTPClient(settings: .init(server: account.smtp, username: account.smtpUsername), credential: credential, transport: transport)
         self.changed = changed

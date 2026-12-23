@@ -12,17 +12,20 @@ public actor NativeMailEngine {
     private let notice: @Sendable (String, String) -> Void
     public private(set) var accounts: [NativeMailAccount] = []
     var syncs: [String: MailAccountSync] = [:]
-    /// Small bodies being downloaded, by message, so opening one that is being read ahead waits for
-    /// that download instead of starting another.
-    private var downloads: [Int64: Task<Void, Error>] = [:]
+    /// Bodies being downloaded, by message, so opening one that is being read ahead waits for that
+    /// download instead of starting another.
+    private var downloads: [Int64: Download] = [:]
 
-    public init(store: NativeMailStore, policy: MailSyncPolicy = MailSyncPolicy(),
+    /// Set for a run without a network, where nothing is ever sent.
+    let offline: Bool
+
+    public init(store: NativeMailStore, policy: MailSyncPolicy = MailSyncPolicy(), offline: Bool = MailIOPolicy.isOffline,
                 credential: @escaping @Sendable (NativeMailAccount) async throws -> MailCredential,
                 transport: @escaping IMAPClient.TransportFactory = IMAPClient.networkTransport,
                 changed: @escaping @Sendable () -> Void = {},
                 report: @escaping @Sendable (String, MailAccountSync.State) -> Void = { _, _ in },
                 notice: @escaping @Sendable (String, String) -> Void = { _, _ in }) {
-        self.store = store; self.policy = policy; self.credential = credential; self.transport = transport
+        self.store = store; self.policy = policy; self.offline = offline; self.credential = credential; self.transport = transport
         self.changed = changed; self.report = report; self.notice = notice
     }
 
@@ -117,55 +120,179 @@ public actor NativeMailEngine {
     }
 
     public func setRead(_ rowID: Int64, _ read: Bool) async throws {
-        let (location, sync) = try await target(rowID)
-        try await store.setLocal(rowID, read: read)
-        changed()
-        do { try await sync.setFlag("\\Seen", read, at: location) } catch {
-            if await queueOfflineAction(for: location, kind: .read, desiredValue: read, error: error) { return }
-            try? await store.setLocal(rowID, read: location.read)
-            changed()
-            throw error
-        }
+        if let error = await setRead([rowID], read)[rowID] { throw error }
     }
 
     public func setFlagged(_ rowID: Int64, _ flagged: Bool) async throws {
-        let (location, sync) = try await target(rowID)
-        try await store.setLocal(rowID, flagged: flagged)
-        changed()
-        do { try await sync.setFlag("\\Flagged", flagged, at: location) } catch {
-            if await queueOfflineAction(for: location, kind: .flag, desiredValue: flagged, error: error) { return }
-            try? await store.setLocal(rowID, flagged: location.flagged)
-            changed()
-            throw error
+        if let error = await setFlagged([rowID], flagged)[rowID] { throw error }
+    }
+
+    /// Each change of several messages shows at once and goes to the server together: one command
+    /// for each mailbox and batch, with the accounts side by side. Returns an error for every
+    /// message whose change did not happen.
+    public func setRead(_ rowIDs: [Int64], _ read: Bool) async -> [Int64: Error] {
+        await setFlag("\\Seen", kind: .read, read, on: rowIDs)
+    }
+
+    public func setFlagged(_ rowIDs: [Int64], _ flagged: Bool) async -> [Int64: Error] {
+        await setFlag("\\Flagged", kind: .flag, flagged, on: rowIDs)
+    }
+
+    private func setFlag(_ flag: String, kind: MailOfflineActionKind, _ value: Bool, on rowIDs: [Int64]) async -> [Int64: Error] {
+        var (groups, failures) = await grouped(rowIDs)
+        func setLocal(_ rows: [Int64], _ value: Bool) async throws {
+            if kind == .read { try await store.setLocal(rows, read: value) } else { try await store.setLocal(rows, flagged: value) }
         }
+        do { try await setLocal(groups.flatMap { $0.map(\.rowID) }, value) } catch {
+            for location in groups.joined() { failures[location.rowID] = error }
+            return failures
+        }
+        changed()
+        let refused = await eachGroup(groups) { sync, part in
+            do { try await sync.setFlag(flag, value, at: part); return [:] } catch {
+                var refused: [NativeMailStore.Location] = []
+                for location in part where await !self.queueOfflineAction(for: location, kind: kind, desiredValue: value, error: error) { refused.append(location) }
+                for old in [true, false] {
+                    try? await setLocal(refused.filter { (kind == .read ? $0.read : $0.flagged) == old }.map(\.rowID), old)
+                }
+                self.changed()
+                return Dictionary(uniqueKeysWithValues: refused.map { ($0.rowID, error) })
+            }
+        }
+        return failures.merging(refused) { first, _ in first }
     }
 
     /// Moves a message to another mailbox of its account, such as Archive.
     public func move(_ rowID: Int64, to mailboxRowID: Int64) async throws {
-        let (location, sync) = try await target(rowID)
-        guard let destination = try await store.mailbox(mailboxRowID), destination.account == location.mailbox.account else {
-            throw MailError.notFound("Messages move only within one account.")
+        if let error = await move([rowID], to: mailboxRowID)[rowID] { throw error }
+    }
+
+    public func move(_ rowIDs: [Int64], to mailboxRowID: Int64) async -> [Int64: Error] {
+        await move(rowIDs) { source in
+            guard let destination = try await self.store.mailbox(mailboxRowID), destination.account == source.account else {
+                throw MailError.notFound("Messages move only within one account.")
+            }
+            return destination
         }
-        if destination.rowID == location.mailbox.rowID { return }
-        let action = offlineAction(for: location, kind: .move, destination: destination)
-        try await hide(location, movingTo: destination, offlineAction: action) { try await sync.move(location, to: destination) }
     }
 
     /// Delete moves a message to its account's one Trash. A message already in Trash is removed for
     /// good only with `permanently`, which the app passes after you confirm; without it, it is refused.
     public func delete(_ rowID: Int64, permanently: Bool = false) async throws {
-        let (location, sync) = try await target(rowID)
-        let candidates = try await store.mailboxes(account: location.mailbox.account).filter { $0.role == .trash }
+        if permanently {
+            let (location, sync) = try await target(rowID)
+            if try await trash(of: location.mailbox.account).rowID == location.mailbox.rowID {
+                return try await deleteForGood(location, sync)
+            }
+        }
+        if let error = await delete([rowID])[rowID] { throw error }
+    }
+
+    /// Moves messages to Trash. It never deletes for good.
+    public func delete(_ rowIDs: [Int64]) async -> [Int64: Error] {
+        await move(rowIDs) { source in
+            let trash = try await self.trash(of: source.account)
+            guard trash.rowID != source.rowID else {
+                throw MailError.notFound("This message is already in Trash. Delete it again to remove it permanently.")
+            }
+            return trash
+        }
+    }
+
+    private func trash(of account: String) async throws -> NativeMailStore.Mailbox {
+        let candidates = try await store.mailboxes(account: account).filter { $0.role == .trash }
         guard candidates.count == 1, let trash = candidates.first else {
             throw MailError.notFound("Select one Trash mailbox in Settings › Mail. Nothing was deleted.")
         }
-        guard trash.rowID != location.mailbox.rowID else {
-            guard permanently else { throw MailError.notFound("This message is already in Trash. Delete it again to remove it permanently.") }
-            try await hide(location) { try await sync.deletePermanently(location) }
-            return
+        return trash
+    }
+
+    /// Hides the rows at once and drops them after the server's move; shows them again on failure.
+    /// `destination` answers for each source mailbox.
+    private func move(_ rowIDs: [Int64], to destination: (NativeMailStore.Mailbox) async throws -> NativeMailStore.Mailbox) async -> [Int64: Error] {
+        let (groups, unknown) = await grouped(rowIDs)
+        var failures = unknown, moving: [[NativeMailStore.Location]] = [], destinations: [Int64: NativeMailStore.Mailbox] = [:]
+        for group in groups {
+            guard let source = group.first?.mailbox else { continue }
+            do {
+                let target = try await destination(source)
+                if target.rowID == source.rowID { continue }
+                destinations[source.rowID] = target
+                moving.append(group)
+            } catch { for location in group { failures[location.rowID] = error } }
         }
-        let action = offlineAction(for: location, kind: .move, destination: trash)
-        try await hide(location, movingTo: trash, offlineAction: action) { try await sync.move(location, to: trash) }
+        do { try await store.setHidden(moving.flatMap { $0.map(\.rowID) }, true) } catch {
+            for location in moving.joined() { failures[location.rowID] = error }
+            return failures
+        }
+        changed()
+        let targets = destinations
+        let refused = await eachGroup(moving) { sync, part in
+            guard let source = part.first?.mailbox, let destination = targets[source.rowID] else { return [:] }
+            do {
+                let copied = try await sync.move(part, to: destination)
+                // The moved messages count into their destination's server counts.
+                try? await self.store.adjustServerCounts(destination.rowID, total: part.count, unread: part.filter { !$0.read }.count)
+                try await self.store.finishMove(uids: part.map(\.uid), from: source.rowID, uidValidity: source.uidValidity,
+                                                to: destination.rowID, copied: copied)
+                self.changed()
+                return [:]
+            } catch {
+                var refused: [Int64: Error] = [:]
+                for location in part {
+                    // A queued row stays hidden while its durable action waits. A reconnect either
+                    // removes it after a confirmed move or leaves it in review for your choice.
+                    if let action = await self.offlineAction(for: location, kind: .move, destination: destination),
+                       await self.queueOfflineAction(action, error: error) { continue }
+                    refused[location.rowID] = error
+                }
+                try? await self.store.setHidden(Array(refused.keys), false)
+                self.changed()
+                return refused
+            }
+        }
+        return failures.merging(refused) { first, _ in first }
+    }
+
+    /// The messages by the mailbox that holds them, and an error for each one that is gone.
+    private func grouped(_ rowIDs: [Int64]) async -> (groups: [[NativeMailStore.Location]], failures: [Int64: Error]) {
+        var groups: [[NativeMailStore.Location]] = [], place: [Int64: Int] = [:], failures: [Int64: Error] = [:]
+        var seen: Set<Int64> = []
+        for rowID in rowIDs where seen.insert(rowID).inserted {
+            do {
+                let (location, _) = try await target(rowID)
+                if let index = place[location.mailbox.rowID] { groups[index].append(location) }
+                else { place[location.mailbox.rowID] = groups.count; groups.append([location]) }
+            } catch { failures[rowID] = error }
+        }
+        return (groups, failures)
+    }
+
+    /// Runs `change` for each group in batches one command can name. Accounts run side by side; one
+    /// account's mailboxes take turns on its connection.
+    private func eachGroup(_ groups: [[NativeMailStore.Location]],
+                           _ change: @escaping @Sendable (MailAccountSync, [NativeMailStore.Location]) async -> [Int64: Error]) async -> [Int64: Error] {
+        let accounts = Dictionary(grouping: groups) { $0.first?.mailbox.account ?? "" }
+        return await withTaskGroup(of: [Int64: Error].self) { tasks in
+            for (account, groups) in accounts {
+                guard let sync = syncs[account] else {
+                    tasks.addTask { Dictionary(uniqueKeysWithValues: groups.joined().map { ($0.rowID, MailError.notFound("This message's account is not set up.")) }) }
+                    continue
+                }
+                tasks.addTask {
+                    var failures: [Int64: Error] = [:]
+                    for group in groups {
+                        for chunk in IMAPSequenceSet(group.map(\.uid)).chunked(maxCount: MailSyncPolicy.changeBatch) {
+                            failures.merge(await change(sync, group.filter { chunk.contains($0.uid) })) { first, _ in first }
+                        }
+                    }
+                    return failures
+                }
+            }
+            var all: [Int64: Error] = [:]
+            for await failures in tasks { all.merge(failures) { first, _ in first } }
+            return all
+        }
     }
 
     /// What Empty would remove from a Trash or Junk mailbox now, for the confirmation's count.
@@ -193,12 +320,34 @@ public actor NativeMailEngine {
 
     /// Moves a message back after a move made here a moment ago. It is found by its exact Message-ID.
     public func moveBack(messageID: String, from currentRowID: Int64, to originalRowID: Int64) async throws {
-        guard let current = try await store.mailbox(currentRowID), let original = try await store.mailbox(originalRowID),
-              current.account == original.account, let sync = syncs[current.account] else {
-            throw MailError.notFound("The mailbox is no longer in the account. Nothing was moved.")
+        if let error = await moveBack([MoveBack(messageID: messageID, from: currentRowID, to: originalRowID)])[messageID] { throw error }
+    }
+
+    public struct MoveBack: Sendable {
+        let messageID: String, current: Int64, original: Int64
+        public init(messageID: String, from current: Int64, to original: Int64) { self.messageID = messageID; self.current = current; self.original = original }
+    }
+
+    /// Moves several back together. Returns an error for each Message-ID that did not move.
+    public func moveBack(_ moves: [MoveBack]) async -> [String: Error] {
+        var failures: [String: Error] = [:]
+        for group in Dictionary(grouping: moves, by: { [$0.current, $0.original] }).values {
+            do {
+                guard let current = try await store.mailbox(group[0].current), let original = try await store.mailbox(group[0].original),
+                      current.account == original.account, let sync = syncs[current.account] else {
+                    throw MailError.notFound("The mailbox is no longer in the account. Nothing was moved.")
+                }
+                var sent: [String] = []
+                for move in group {
+                    // A move that still waits for the server is only taken off the queue.
+                    if try await store.cancelPendingMove(messageID: move.messageID, account: current.account, from: original.name, to: current.name) { continue }
+                    sent.append(move.messageID)
+                }
+                if !sent.isEmpty { failures.merge(try await sync.moveBack(messageIDs: sent, from: current, to: original)) { first, _ in first } }
+            } catch { for move in group { failures[move.messageID] = error } }
         }
-        try await sync.moveBack(messageID: messageID, from: current, to: original)
         changed()
+        return failures
     }
 
     // MARK: Folders
@@ -239,25 +388,17 @@ public actor NativeMailEngine {
         return (box, sync)
     }
 
-    /// Hides the row at once and drops it after the server's change; shows it again on failure.
-    /// A move counts the message into its destination's server counts.
-    private func hide(_ location: NativeMailStore.Location, movingTo destination: NativeMailStore.Mailbox? = nil,
-                      offlineAction: MailOfflineAction? = nil,
-                      _ change: () async throws -> Void) async throws {
+    /// Removes a message in Trash from the server for good. The row hides at once and shows again on
+    /// failure; a permanent delete never waits in the offline queue.
+    private func deleteForGood(_ location: NativeMailStore.Location, _ sync: MailAccountSync) async throws {
         try await store.setHidden(location.rowID, true)
         changed()
         do {
-            try await change()
-            if let destination { try? await store.adjustServerCounts(destination.rowID, total: 1, unread: location.read ? 0 : 1) }
+            try await sync.deletePermanently(location)
             try await store.remove(uids: [location.uid], from: location.mailbox.rowID,
                                    protectFromStaleSync: true, uidValidity: location.mailbox.uidValidity)
             changed()
         } catch {
-            if let offlineAction, await queueOfflineAction(offlineAction, error: error) {
-                // Keep the row hidden while the durable action waits. A reconnect either removes
-                // it after a confirmed move or leaves it in review for an explicit user choice.
-                return
-            }
             try? await store.setHidden(location.rowID, false)
             changed()
             throw error
@@ -288,21 +429,41 @@ public actor NativeMailEngine {
     /// Zero is a size the server did not give.
     private func isSmall(_ size: Int64) -> Bool { size > 0 && size <= policy.prefetchMaxSize }
 
+    /// One body on its way, shared by everyone who asked for it.
+    private final class Download {
+        let task: Task<Void, Error>
+        var waiting: Set<UUID> = []
+        init(_ task: Task<Void, Error>) { self.task = task }
+    }
+
+    /// Joins the message's running download or starts one. Once nobody waits for it any more, a
+    /// download still queued behind others is dropped; one the server is already answering finishes.
     private func download(_ rowID: Int64) async throws {
-        let (location, sync) = try await target(rowID)
-        guard isSmall(try await store.size(of: rowID)) else {
-            // Moving on from a large message stops its download.
-            try await store.saveBody(rowID, raw: try await sync.body(location))
-            return
+        while true {
+            let running: Download
+            if let known = downloads[rowID] { running = known } else {
+                let (location, sync) = try await target(rowID)
+                if let known = downloads[rowID] { running = known } else {
+                    let store = self.store
+                    running = Download(Task { try await store.saveBody(rowID, raw: try await sync.body(location)) })
+                    downloads[rowID] = running
+                }
+            }
+            let ticket = UUID()
+            running.waiting.insert(ticket)
+            defer { if downloads[rowID] === running { downloads[rowID] = nil } }
+            do {
+                return try await withTaskCancellationHandler { try await running.task.value } onCancel: { Task { await self.leave(rowID, ticket) } }
+            } catch is CancellationError where !Task.isCancelled && running.task.isCancelled {
+                // Others gave it up while it was queued, and this one still wants it.
+                continue
+            }
         }
-        if let running = downloads[rowID] { return try await running.value }
-        // A task of its own: moving on from a small message lets it finish. Cancelling a command
-        // part way drops the connection, and the next message would wait for a new sign-in.
-        let store = self.store
-        let task = Task { try await store.saveBody(rowID, raw: try await sync.body(location)) }
-        downloads[rowID] = task
-        defer { downloads[rowID] = nil }
-        try await task.value
+    }
+
+    private func leave(_ rowID: Int64, _ ticket: UUID) {
+        guard let running = downloads[rowID], running.waiting.remove(ticket) != nil, running.waiting.isEmpty else { return }
+        running.task.cancel()
     }
 
     private func original(_ rowID: Int64) async throws -> (NativeMailStore.Location, MailAccountSync, Data, MIMEMessage) {

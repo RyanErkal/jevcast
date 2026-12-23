@@ -155,22 +155,24 @@ extension IMAPClient {
         }
     }
 
+    /// Moves these messages and returns their new UIDs when the server gives them (COPYUID).
     /// Only selected UIDs may be removed. Refuse before copying when the server cannot do that.
-    public func move(uids set: IMAPSequenceSet, to destination: String, in mailbox: String, validity: UInt32?) async throws {
-        guard !set.isEmpty else { return }
-        try await exclusive(retry: false) {
-            try await ensureSelected(mailbox, validity: validity)
+    /// The move itself is never repeated.
+    @discardableResult
+    public func move(uids set: IMAPSequenceSet, to destination: String, in mailbox: String, validity: UInt32?) async throws -> IMAPCopiedUIDs? {
+        guard !set.isEmpty else { return nil }
+        return try await changing(mailbox, validity: validity) {
             guard selected?.readOnly != true else { throw MailError.notFound("This mailbox is read only.") }
             if has("MOVE") {
-                _ = try await execute(IMAPCommand("UID MOVE").raw(set.description).mailbox(destination))
-                return
+                return IMAPCopiedUIDs(try await execute(IMAPCommand("UID MOVE").raw(set.description).mailbox(destination)))
             }
             guard has("UIDPLUS") else {
                 throw MailError.notFound("This server cannot safely move selected messages. It needs MOVE or UIDPLUS. Nothing was changed.")
             }
-            _ = try await execute(IMAPCommand("UID COPY").raw(set.description).mailbox(destination))
+            let copied = IMAPCopiedUIDs(try await execute(IMAPCommand("UID COPY").raw(set.description).mailbox(destination)))
             _ = try await execute(IMAPCommand("UID STORE").raw(set.description).raw("+FLAGS.SILENT (\\Deleted)"))
             _ = try await execute(IMAPCommand("UID EXPUNGE").raw(set.description))
+            return copied
         }
     }
 
@@ -181,8 +183,7 @@ extension IMAPClient {
     public func deletePermanently(uids set: IMAPSequenceSet, in mailbox: String, validity: UInt32?) async throws {
         guard !set.isEmpty else { return }
         for chunk in set.chunked(maxCount: messageLimit ?? 1000) {
-            try await exclusive(retry: false) {
-                try await ensureSelected(mailbox, validity: validity)
+            try await changing(mailbox, validity: validity) {
                 guard selected?.readOnly != true else { throw MailError.notFound("This mailbox is read only. Nothing was deleted.") }
                 guard has("UIDPLUS") else {
                     throw MailError.notFound("This server cannot delete only selected messages. It needs UIDPLUS. Nothing was deleted.")

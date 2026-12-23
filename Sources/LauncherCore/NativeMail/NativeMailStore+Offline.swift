@@ -190,6 +190,19 @@ extension NativeMailStore {
         touched()
     }
 
+    /// Takes back a move that still waits to be sent, for Undo: the message shows again where it
+    /// was. False when no such move waits; one that is being sent is no longer `pending`.
+    func cancelPendingMove(messageID: String, account: String, from source: String, to destination: String) throws -> Bool {
+        let waiting = try offlineActions(accountID: account, states: [.pending]).filter {
+            ($0.kind == .move || $0.kind == .archive) && $0.messageID == messageID && $0.mailboxName == source && $0.destinationMailboxName == destination
+        }
+        guard waiting.count == 1, let action = waiting.first, let box = try mailbox(account: account, name: source),
+              let row = try rowID(uid: action.uid, in: box.rowID) else { return false }
+        try removeOfflineAction(action.id)
+        try setHidden(row, false)
+        return true
+    }
+
     public func removeOfflineAction(_ id: UUID) throws {
         try db.run("DELETE FROM offline_actions WHERE id = ?", [.text(id.uuidString)])
         if db.changes > 0 { touched() }

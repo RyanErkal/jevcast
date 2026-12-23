@@ -201,6 +201,8 @@ final class LauncherModel: ObservableObject {
     let usage: JevUsageLog?
     var applicationLauncher: ApplicationLaunching = ApplicationLauncher()
     var applicationLaunchToken: UUID?
+    /// The last app launch asked for. It outlives the session, so a launch that finishes after the launcher closed is still remembered.
+    var latestLaunch: UUID?
     @Published var launchingAppID: String?
     let timers = TimerCenter.shared
     /// Menu items of the app that was in front when the launcher opened.

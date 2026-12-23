@@ -12,6 +12,8 @@ public final class AutomationStore: @unchecked Sendable {
 
     public let root: URL
     private let lock = NSLock()
+    /// Run records already read, by automation and run, each with the file it came from. A finished run never changes, and the runner looks at the same ones every 30 seconds.
+    private var records: [String: [String: (file: SecureFile.Mark, run: RunRecord)]] = [:]
 
     /// Working folders for staged runs, beside the store and never inside it, so an agent that may write
     /// its staging folder can never reach automation state.
@@ -399,17 +401,26 @@ public final class AutomationStore: @unchecked Sendable {
         guard (try? SecureFile.isDirectory(folder(id))) == true, (try? SecureFile.isDirectory(runs)) == true,
               let names = try? FileManager.default.contentsOfDirectory(atPath: runs.path) else { return [] }
         var list: [RunRecord] = []
-        for name in names.filter(RunID.isValid) {
+        let known = Set(names.filter(RunID.isValid))
+        for name in known {
             if let r = loadRun(id, name) { list.append(r) }
+        }
+        if let kept = records[id], kept.count > known.count || !kept.keys.allSatisfy(known.contains) {
+            records[id] = kept.filter { known.contains($0.key) }
         }
         return Array(list.sorted { ($0.queued, $0.id) > ($1.queued, $1.id) }.prefix(limit))
     }
 
     private func loadRun(_ automationID: String, _ runID: String) -> RunRecord? {
-        guard let dir = try? runDir(automationID, runID, create: false),
-              let data = try? SecureFile.read(dir.appendingPathComponent("run.json"), maxBytes: SecureFile.maxJSON),
+        guard let dir = try? runDir(automationID, runID, create: false) else { return nil }
+        let file = dir.appendingPathComponent("run.json")
+        // Taken before the read: a file replaced in between is read again next time.
+        let mark = try? SecureFile.mark(file)
+        if let mark, let known = records[automationID]?[runID], known.file == mark { return known.run }
+        guard let data = try? SecureFile.read(file, maxBytes: SecureFile.maxJSON),
               let run = try? AutomationJSON.decoder().decode(RunRecord.self, from: data),
               run.id == runID, run.automationID == automationID else { return nil }
+        if let mark { records[automationID, default: [:]][runID] = (mark, run) }
         return run
     }
 

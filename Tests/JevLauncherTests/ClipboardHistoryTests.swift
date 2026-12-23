@@ -280,6 +280,26 @@ import XCTest
         XCTAssertNotNil(payload?.data.first)
     }
 
+    func testAQuietMinuteWritesNothing() async throws {
+        let folder = tempFolder(), board = FakePasteboard()
+        let history = await make(board, folder: folder, settings: { var s = ClipboardSettings(); s.keepDays = 1; return s }())
+        await copy("kept", board, history)
+        await history.flush()
+        let index = folder.appendingPathComponent("index.json")
+        func written() throws -> Int { (try FileManager.default.attributesOfItem(atPath: index.path)[.systemFileNumber] as! NSNumber).intValue }
+        let before = try written()
+        // The minute's check, then more than the wait before a write.
+        history.poll(now: Date().addingTimeInterval(120))
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        await history.settle()
+        XCTAssertEqual(try written(), before, "Nothing changed, so the file is not written again")
+        history.poll(now: Date().addingTimeInterval(3 * 86_400))
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        await history.settle()
+        XCTAssertTrue(history.entries.isEmpty)
+        XCTAssertNotEqual(try written(), before, "An entry that expired leaves the file too")
+    }
+
     func testMemoryOnlyModeDeletesTheFolder() async throws {
         let folder = tempFolder()
         let board = FakePasteboard()

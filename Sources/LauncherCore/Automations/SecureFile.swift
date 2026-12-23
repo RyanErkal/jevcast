@@ -71,6 +71,20 @@ enum SecureFile {
         if !directory, st.st_nlink != 1 { throw AutomationStoreError.io("Hard-linked state files are not supported.") }
     }
 
+    /// What tells one version of a file from another. Every write replaces the file, so it has a new
+    /// inode, and a change in place moves its change time.
+    struct Mark: Equatable { let device: Int32, inode: UInt64, size: Int64, changed: Int, nanoseconds: Int }
+
+    /// The file's mark, with the same checks on the path and the file as `read`.
+    static func mark(_ url: URL) throws -> Mark {
+        let parent = try directory(url.deletingLastPathComponent())
+        defer { close(parent) }
+        var st = stat()
+        guard fstatat(parent, url.lastPathComponent, &st, AT_SYMLINK_NOFOLLOW) == 0 else { throw AutomationStoreError.io("Cannot stat \(url.lastPathComponent)") }
+        try checkNode(st, url.path, directory: false)
+        return Mark(device: st.st_dev, inode: st.st_ino, size: st.st_size, changed: st.st_ctimespec.tv_sec, nanoseconds: st.st_ctimespec.tv_nsec)
+    }
+
     static func read(_ url: URL, maxBytes: Int) throws -> Data? {
         let parent = try directory(url.deletingLastPathComponent())
         defer { close(parent) }

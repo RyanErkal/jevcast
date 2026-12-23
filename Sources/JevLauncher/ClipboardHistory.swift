@@ -100,7 +100,7 @@ final class ClipboardHistory: ObservableObject {
                 self.entries = loaded.sorted { $0.copiedAt > $1.copiedAt }.filter { seen.insert($0.id).inserted }
                 self.rebuildKeys()
                 self.loaded = true
-                self.prune()
+                self.prune(saves: self.entries.count != loaded.count)
             }
             startTimer()
         } else {
@@ -182,7 +182,8 @@ final class ClipboardHistory: ObservableObject {
     func poll(now: Date = Date()) {
         if isEnabled, now.timeIntervalSince(lastPrune) >= 60 {
             lastPrune = now
-            prune(now: now)
+            // Most minutes nothing expired, and the index on disk is already right.
+            prune(now: now, saves: indexSaveFailed)
         }
         let count = pasteboard.changeCount
         guard isEnabled, count != lastChangeCount else { return }
@@ -400,8 +401,9 @@ final class ClipboardHistory: ObservableObject {
         }
     }
 
-    /// Applies retention, then saves the index a moment later.
-    func prune(now: Date = Date()) {
+    /// Applies retention, then saves the index a moment later. Without `saves` it is written only
+    /// when an entry expired.
+    func prune(now: Date = Date(), saves: Bool = true) {
         let expired = settings.retention.expired(entries, now: now)
         if !expired.isEmpty {
             entries.removeAll { expired.contains($0.id) }
@@ -409,7 +411,7 @@ final class ClipboardHistory: ObservableObject {
             let worker = worker, ids = Array(expired)
             enqueue { await worker.forget(ids) }
         }
-        scheduleSave()
+        if saves || !expired.isEmpty { scheduleSave() }
     }
 
     /// One index write after a burst of changes.

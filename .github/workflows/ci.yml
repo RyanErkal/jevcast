@@ -48,7 +48,7 @@ jobs:
         timeout-minutes: 15
         run: swift build --build-tests
       - name: Test
-        # Build and runtime failures have separate logs. The offline suite takes about 90 seconds.
+        # Build and runtime failures have separate logs. The offline suite takes about two minutes.
         timeout-minutes: 5
         env:
           # Tests use fixtures and must not reach real mail accounts or Apple Mail.

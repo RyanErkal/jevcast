@@ -191,12 +191,13 @@ final class DictationControllerTests: XCTestCase {
         defer { cleanup() }
 
         controller.handle(.start)
-        try await Task.sleep(nanoseconds: 60_000_000)
+        try await waitForMicrophone(controller)
         controller.handle(.finish(duration: 1.0))
         XCTAssertTrue(controller.finishing)
 
         controller.setActive(false)
-        try await Task.sleep(nanoseconds: 60_000_000)
+        let deadline = Date().addingTimeInterval(2)
+        while controller.finishing || !engine.wasCancelled, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertFalse(controller.finishing)
         XCTAssertTrue(overlay.hideCount >= 1)
         XCTAssertTrue(engine.wasCancelled)

@@ -112,14 +112,23 @@ final class NativeMailSignInLimitTests: XCTestCase {
         await engine.stopAll()
     }
 
-    func testANewPasswordDoesNotWait() async throws {
+    func testOnlyANewPasswordEndsTheWait() async throws {
         MailSignInGate(file: waitFile).refused("busy")
         let engine = makeEngine()
         await engine.setAccounts([account])
         try await waitUntil("the waiting state") {
             if case .failed? = await engine.syncs["acct-1"]?.state { return true }; return false
         }
+        // Other settings start sync again, but the wait stays.
+        var edited = account
+        edited.mailboxRoles = ["Archive": .archive]
+        edited.signature = "Me"
+        await engine.setAccounts([edited])
+        try await waitUntil("the waiting state after an edit") {
+            if case .failed? = await engine.syncs["acct-1"]?.state { return true }; return false
+        }
         XCTAssertEqual(signIns, 0)
+        XCTAssertGreaterThan(MailSignInGate(file: waitFile).remaining, 280)
         await engine.restart("acct-1")
         try await waitUntil("the sync") { if case .ready? = await engine.syncs["acct-1"]?.state { return true }; return false }
         await engine.stopAll()

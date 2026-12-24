@@ -83,8 +83,8 @@ an action fails. Queued sends and changes stop if their source changes.
   password. A Yahoo account therefore uses one connection for sync and changes,
   without IDLE, and checks for new mail every five minutes. Its wait after a
   refusal (5 minutes, doubling to an hour) is kept in `sign-in-wait.json` in the
-  account's folder, so a restart does not end it. Retry Sync or new account
-  details do.
+  account's folder, so a restart does not end it. Retry Sync or a new
+  password does.
 - A change that must not run twice, such as a move, first makes sure the
   connection still answers (`IMAPClient.changing`). A move that never left this
   Mac waits and is sent once after a reconnect; only one whose answer was lost

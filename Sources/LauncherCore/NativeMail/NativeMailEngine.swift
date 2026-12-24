@@ -40,8 +40,6 @@ public actor NativeMailEngine {
             if let existing = old[account.id], existing.account == account { next[account.id] = existing; continue }
             if let existing = old[account.id] { await existing.stop() }
             let sync = makeSync(account)
-            // You changed the account's details, so they are tried now.
-            if old[account.id] != nil { sync.gate.open() }
             next[account.id] = sync
             await sync.start()
         }
@@ -49,7 +47,7 @@ public actor NativeMailEngine {
         syncs = next
     }
 
-    /// Starts an account's sync again, such as after a new password.
+    /// Starts an account's sync again after a new sign-in, which is tried now.
     public func restart(_ id: String) async {
         guard let account = accounts.first(where: { $0.id == id }) else { return }
         await syncs[id]?.stop()

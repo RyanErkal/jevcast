@@ -209,6 +209,10 @@ the Google sign-in form, the new-event editor (`calendar-new-event`), and an eve
 
 Change `AppIdentity.swift` and the `APP_NAME` and `BUNDLE_ID` lines in `scripts/build.sh`. `AppIdentityTests` fails if the two disagree. Then search for the old name in `Sources`, `site`, and the documents. A new bundle ID starts with empty preferences and a new Keychain item.
 
+## CI
+
+CI skips the Mac when the same code already passed in the last seven days. `scripts/ci-tested.sh` decides, and lists the files that do not count as code. To run the tests anyway, start the CI workflow by hand or use Re-run all jobs.
+
 ## Diagnostic flags
 
 Run the executable inside the app bundle, for example `"dist/Jevcast.app/Contents/MacOS/JevLauncher" --diagnose`.

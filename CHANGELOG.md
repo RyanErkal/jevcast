@@ -2,7 +2,7 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.28.1] - 2026-12-24
 
 - Yahoo accounts sign in far less often, because Yahoo can refuse sign-ins for hours. Sync, changes, and new mail share one connection, and new mail is checked for every five minutes instead of arriving at once. After a refusal, the wait lasts through a restart, and the account shows when the next try is.
 

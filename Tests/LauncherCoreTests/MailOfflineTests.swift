@@ -249,6 +249,8 @@ final class MailOfflineTests: XCTestCase {
                                        messageID: "<read@example.com>", desiredValue: true)
         _ = try await store.enqueueOfflineAction(action)
 
+        // The change has to sign in again, as after a dropped connection.
+        await sync.actionClient.drop()
         credentials.failure = MailTransportError.closed
         await sync.replayOfflineActions()
         var queued = try await store.offlineActions(accountID: account.id)

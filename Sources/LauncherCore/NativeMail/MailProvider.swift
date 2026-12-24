@@ -54,6 +54,11 @@ public enum MailProvider: String, Codable, CaseIterable, Sendable, Identifiable 
     /// adds the copy to Sent.
     public var serverSavesSent: Bool { self == .gmail || self == .outlook || self == .yahoo }
 
+    /// True when the provider refuses sign-ins for a long time after a few close together, as Yahoo
+    /// does with UNAVAILABLE. Such an account uses one connection for everything, without IDLE, and
+    /// its wait after a refusal lasts through a restart of Jevcast.
+    public var limitsSignIns: Bool { self == .yahoo }
+
     /// Where to make an app password.
     public var appPasswordURL: URL? {
         switch self {

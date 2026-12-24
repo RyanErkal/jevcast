@@ -6,7 +6,7 @@ import Foundation
 final class FakeIMAPServer: @unchecked Sendable {
     struct Message { var uid: UInt32; var flags: Set<String>; var raw: Data; var date: Date; var modSeq: UInt64 }
     final class Mailbox {
-        let name: String; let attributes: [String]
+        var name: String; let attributes: [String]
         var uidValidity: UInt32; var nextUID: UInt32 = 1
         var messages: [Message] = []
         init(name: String, attributes: [String], uidValidity: UInt32) { self.name = name; self.attributes = attributes; self.uidValidity = uidValidity }
@@ -279,6 +279,15 @@ final class FakeIMAPTransport: MailTransport, @unchecked Sendable {
             send("* \(visible(box).count) EXISTS\r\n* OK [UIDVALIDITY \(box.uidValidity)] ok\r\n* OK [UIDNEXT \(box.nextUID)] ok\r\n")
             if server.capabilities.contains("CONDSTORE") || server.modSeqWithoutCondstore { send("* OK [HIGHESTMODSEQ \(highest)] ok\r\n") }
             send("\(tag) OK [READ-WRITE] selected\r\n")
+        case "RENAME":
+            guard args.count == 2, let name = args[0].text, let new = args[1].text, let box = server.mailbox(name) else { send("\(tag) NO rename\r\n"); return }
+            box.name = new
+            send("\(tag) OK renamed\r\n")
+        case "DELETE":
+            // Like a strict server: not the mailbox this connection has open.
+            guard let name = args.first?.text, let box = server.mailbox(name), box !== selected else { send("\(tag) NO delete\r\n"); return }
+            server.mailboxes.removeAll { $0 === box }
+            send("\(tag) OK deleted\r\n")
         case "IDLE":
             idleTag = tag
             send("+ idling\r\n")

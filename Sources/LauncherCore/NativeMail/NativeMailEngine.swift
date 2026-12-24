@@ -40,6 +40,8 @@ public actor NativeMailEngine {
             if let existing = old[account.id], existing.account == account { next[account.id] = existing; continue }
             if let existing = old[account.id] { await existing.stop() }
             let sync = makeSync(account)
+            // You changed the account's details, so they are tried now.
+            if old[account.id] != nil { sync.gate.open() }
             next[account.id] = sync
             await sync.start()
         }
@@ -52,6 +54,7 @@ public actor NativeMailEngine {
         guard let account = accounts.first(where: { $0.id == id }) else { return }
         await syncs[id]?.stop()
         let sync = makeSync(account)
+        sync.gate.open()
         syncs[id] = sync
         await sync.start()
     }
@@ -63,8 +66,9 @@ public actor NativeMailEngine {
 
     private func makeSync(_ account: NativeMailAccount) -> MailAccountSync {
         let credential = self.credential
+        let waitFile = account.provider.limitsSignIns ? store.root.appendingPathComponent(account.id + "/sign-in-wait.json") : nil
         return MailAccountSync(account: account, store: store, policy: policy, credential: { try await credential(account) },
-                               transport: transport, changed: changed, report: report, notice: notice)
+                               transport: transport, waitFile: waitFile, changed: changed, report: report, notice: notice)
     }
 
     /// Checks an account's servers and sign-in without adding it, for the Add Account sheet.

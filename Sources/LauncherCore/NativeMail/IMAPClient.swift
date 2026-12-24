@@ -162,7 +162,7 @@ public actor IMAPClient {
         framer = IMAPFramer()
     }
 
-    private func connect() async throws {
+    func connect() async throws {
         disconnect()
         try gate?.check()
         let server = try settings.server.validated()

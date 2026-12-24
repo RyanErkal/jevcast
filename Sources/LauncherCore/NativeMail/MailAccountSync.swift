@@ -4,6 +4,8 @@ import Foundation
 /// for sync, one for changes you make, so they never wait behind a long sync, and one that waits
 /// in IDLE for new mail. Only the newest mail of the inbox and of folders you open is read. Older
 /// mail comes when the list scrolls to it, and other bodies when a message opens.
+/// A provider that limits sign-ins gets one connection for all of it, and new mail is found by the
+/// periodic check instead of IDLE.
 public actor MailAccountSync {
     public enum State: Sendable, Equatable {
         case starting
@@ -19,7 +21,8 @@ public actor MailAccountSync {
     let policy: MailSyncPolicy
     let syncClient: IMAPClient
     let actionClient: IMAPClient
-    let idleClient: IMAPClient
+    /// Nil when the provider limits sign-ins.
+    let idleClient: IMAPClient?
     let smtp: SMTPClient
     let changed: @Sendable () -> Void
     /// The store revision last announced, so a pass that changed nothing stays quiet.
@@ -48,17 +51,22 @@ public actor MailAccountSync {
 
     public init(account: NativeMailAccount, store: NativeMailStore, policy: MailSyncPolicy = MailSyncPolicy(),
                 credential: @escaping @Sendable () async throws -> MailCredential,
-                transport: @escaping IMAPClient.TransportFactory = IMAPClient.networkTransport,
+                transport: @escaping IMAPClient.TransportFactory = IMAPClient.networkTransport, waitFile: URL? = nil,
                 changed: @escaping @Sendable () -> Void = {}, report: @escaping @Sendable (String, State) -> Void = { _, _ in },
                 notice: @escaping @Sendable (String, String) -> Void = { _, _ in }) {
         self.account = account
         self.store = store
         self.policy = policy
-        gate = MailSignInGate(base: policy.signInWait)
+        gate = MailSignInGate(base: policy.signInWait, file: waitFile)
         let imap = IMAPClient.Settings(server: account.imap, username: account.imapUsername)
-        syncClient = IMAPClient(settings: imap, credential: credential, transport: transport, gate: gate)
         actionClient = IMAPClient(settings: imap, credential: credential, transport: transport, quietLimit: policy.quietLimit, gate: gate)
-        idleClient = IMAPClient(settings: imap, credential: credential, transport: transport, gate: gate)
+        if account.provider.limitsSignIns {
+            syncClient = actionClient
+            idleClient = nil
+        } else {
+            syncClient = IMAPClient(settings: imap, credential: credential, transport: transport, gate: gate)
+            idleClient = IMAPClient(settings: imap, credential: credential, transport: transport, gate: gate)
+        }
         smtp = SMTPClient(settings: .init(server: account.smtp, username: account.smtpUsername), credential: credential, transport: transport)
         self.changed = changed
         self.report = report
@@ -76,7 +84,7 @@ public actor MailAccountSync {
         await signal.cancel()
         await syncClient.logout()
         await actionClient.logout()
-        await idleClient.logout()
+        await idleClient?.logout()
     }
 
     public func request(_ request: MailSyncRequest) async { await signal.post(request) }
@@ -94,7 +102,7 @@ public actor MailAccountSync {
         if case .failed(_, signIn: true) = state { return }
         idler?.cancel()
         idler = nil
-        await idleClient.drop()
+        await idleClient?.drop()
         await syncClient.drop()
         await actionClient.drop()
         await signal.post(.everything)
@@ -145,7 +153,7 @@ public actor MailAccountSync {
                 request = await signal.wait(timeout: more ? min(0.5, wait) : wait) ?? MailSyncRequest()
             case .signIn:
                 idler?.cancel(); idler = nil
-                await idleClient.drop()
+                await idleClient?.drop()
                 return
             case .failed:
                 failures += 1
@@ -200,13 +208,19 @@ public actor MailAccountSync {
             return .done(more: true)
         } catch let error as MailError {
             if case .signInFailed = error { setState(.failed(error.localizedDescription, signIn: true)); return .signIn }
-            setState(.failed(error.localizedDescription, signIn: false))
+            setState(.failed(error.localizedDescription + nextTryNote(error), signIn: false))
             return .failed
         } catch {
             if Task.isCancelled { return .cancelled }
             setState(.failed(error.localizedDescription, signIn: false))
             return .failed
         }
+    }
+
+    /// " Next try at 11:40." after a refusal that sync waits out.
+    private func nextTryNote(_ error: MailError) -> String {
+        guard account.provider.limitsSignIns, case .signInUnavailable(let text) = error, let next = gate.nextTry else { return "" }
+        return (text.isEmpty || text.hasSuffix(".") ? "" : ".") + " Next try at \(next.formatted(date: .omitted, time: .shortened))."
     }
 
     private func list() async throws {
@@ -547,11 +561,11 @@ public actor MailAccountSync {
     /// A pass can still be finishing when `stop` cancels it. IDLE started then would never be
     /// cancelled, and `stop` would wait for its connection.
     func startIdleIfNeeded() {
-        guard !Task.isCancelled, idler == nil, mailboxes.contains(where: { $0.role == .inbox }) else { return }
-        idler = Task { await self.idleLoop() }
+        guard let idleClient, !Task.isCancelled, idler == nil, mailboxes.contains(where: { $0.role == .inbox }) else { return }
+        idler = Task { await self.idleLoop(idleClient) }
     }
 
-    private func idleLoop() async {
+    private func idleLoop(_ idleClient: IMAPClient) async {
         var failures = 0
         while !Task.isCancelled {
             guard let inbox = mailboxes.first(where: { $0.role == .inbox }) else { return }

@@ -79,6 +79,13 @@ an action fails. Queued sends and changes stop if their source changes.
   inside the server's MESSAGELIMIT. Yahoo refuses a UID SEARCH that would find
   more than 1000 messages. A refused range is halved. CHANGEDSINCE is used only
   when the server offers CONDSTORE. Yahoo reports a mod-sequence without it.
+- Yahoo can answer sign-ins with UNAVAILABLE for hours, also with the right
+  password. A Yahoo account therefore uses one connection for sync and changes,
+  without IDLE, and checks for new mail every five minutes, or more often
+  on that same connection while Mail is open. Its wait after a
+  refusal (5 minutes, doubling to an hour) is kept in `sign-in-wait.json` in the
+  account's folder, so a restart does not end it. Retry Sync or a new
+  password does.
 - A change that must not run twice, such as a move, first makes sure the
   connection still answers (`IMAPClient.changing`). A move that never left this
   Mac waits and is sent once after a reconnect; only one whose answer was lost

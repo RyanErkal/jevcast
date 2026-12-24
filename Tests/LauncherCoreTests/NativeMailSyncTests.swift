@@ -22,7 +22,7 @@ final class NativeMailSyncTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
-    private let account = NativeMailAccount(id: "acct-1", provider: .yahoo, name: "Me", email: "me@yahoo.ie",
+    private let account = NativeMailAccount(id: "acct-1", provider: .other, name: "Me", email: "me@yahoo.ie",
                                             imap: MailServer(host: "imap.example.com", port: 993, security: .tls),
                                             smtp: MailServer(host: "smtp.example.com", port: 465, security: .tls), savesSentCopy: true)
 

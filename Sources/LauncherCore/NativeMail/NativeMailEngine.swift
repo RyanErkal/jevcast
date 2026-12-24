@@ -47,11 +47,12 @@ public actor NativeMailEngine {
         syncs = next
     }
 
-    /// Starts an account's sync again, such as after a new password.
+    /// Starts an account's sync again after a new sign-in, which is tried now.
     public func restart(_ id: String) async {
         guard let account = accounts.first(where: { $0.id == id }) else { return }
         await syncs[id]?.stop()
         let sync = makeSync(account)
+        sync.gate.open()
         syncs[id] = sync
         await sync.start()
     }
@@ -63,8 +64,9 @@ public actor NativeMailEngine {
 
     private func makeSync(_ account: NativeMailAccount) -> MailAccountSync {
         let credential = self.credential
+        let waitFile = account.provider.limitsSignIns ? store.root.appendingPathComponent(account.id + "/sign-in-wait.json") : nil
         return MailAccountSync(account: account, store: store, policy: policy, credential: { try await credential(account) },
-                               transport: transport, changed: changed, report: report, notice: notice)
+                               transport: transport, waitFile: waitFile, changed: changed, report: report, notice: notice)
     }
 
     /// Checks an account's servers and sign-in without adding it, for the Add Account sheet.

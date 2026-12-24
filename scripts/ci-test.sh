@@ -1,15 +1,17 @@
 #!/bin/bash
 # Runs the built tests in several processes at once. Build first: swift build --build-tests
-#   LANES  how many processes share the ordinary tests. The default is 4.
+#   LANES  how many processes share the ordinary tests. The default is 3, one for each core of a hosted Mac.
 # Every test class comes from `swift test list`, and the run fails unless the number of tests
 # executed equals the number listed, so a new class cannot be left out.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-LANES="${LANES:-4}"
-# These assert millisecond limits or wait fixed times for WebKit, so they run alone after the others.
-TIMED="ClipSearchTests MailLabelTests MailPagingTests NativeMailReaderTests LauncherPerformanceTests DictationPillTests MailReaderScrollTests"
+LANES="${LANES:-3}"
+# These assert millisecond limits or wait fixed times, and failed on a busy Mac, so they run alone
+# after the others.
+TIMED="ClipSearchTests MailLabelTests MailPagingTests NativeMailReaderTests LauncherPerformanceTests DictationPillTests MailReaderScrollTests \
+MailDraftImportTests DictationControllerTests LauncherHardeningTests NativeMailSignInLimitTests"
 # Seconds on a hosted runner for the classes that mostly wait. Others count 0.08 seconds a test.
-SLOW="StagedEngineTests=21 LauncherFlowTests=7 DictationControllerTests=5 ProcessSupervisorTests=4 ClipboardHistoryTests=4 SearchRegressionTests=4 MailRegressionTests=3 MailReceivedAttachmentsTests=3 PanelScrollTests=3 AutomationHardeningTests=3"
+SLOW="StagedEngineTests=21 LauncherFlowTests=7 ProcessSupervisorTests=4 ClipboardHistoryTests=4 SearchRegressionTests=4 MailRegressionTests=3 MailReceivedAttachmentsTests=3 PanelScrollTests=3 AutomationHardeningTests=3"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/jevcast-tests.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 BUNDLE="$(swift build --show-bin-path)/JevLauncherPackageTests.xctest"

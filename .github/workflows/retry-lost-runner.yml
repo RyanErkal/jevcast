@@ -1,0 +1,38 @@
+name: Retry lost runner
+
+# GitHub sometimes has no free Mac and gives up after 15 minutes. The job then has no runner and no
+# steps, and the run shows as failed although no code ran. This starts such a job again.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    # A superseded run ends as cancelled, not failed. Three attempts in all.
+    if: ${{ github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 3 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      # Never checks out or runs code from the pull request: this token can write to Actions.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          jobs="$(gh api "$RUN/jobs?per_page=100")"
+          lost="$(jq '[.jobs[] | select(.conclusion == "cancelled" and .runner_id == 0 and (.steps | length) == 0)] | length' <<<"$jobs")"
+          failed="$(jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out")] | length' <<<"$jobs")"
+          if [ "$lost" -eq 0 ] || [ "$failed" -ne 0 ]; then echo "No lost runner."; exit 0; fi
+          # A retry of an old commit would cancel the run of the newer one.
+          ref="$(jq -rn --arg b "$BRANCH" '$b | split("/") | map(@uri) | join("/")')"
+          if [ "$(gh api "repos/$HEAD_REPO/git/ref/heads/$ref" --jq .object.sha)" != "$SHA" ]; then
+            echo "The branch has moved on."; exit 0
+          fi
+          gh api -X POST "$RUN/rerun-failed-jobs"
+          echo "Started again: GitHub had no Mac for this run." >> "$GITHUB_STEP_SUMMARY"

@@ -77,14 +77,14 @@ jobs:
         if: github.event_name == 'pull_request'
         uses: actions/cache/restore@v4
         with:
-          path: |
-            .build
-            !.build/ghostty-src
+          path: .build
           key: ${{ steps.build.outputs.prefix }}${{ github.sha }}
           restore-keys: ${{ steps.build.outputs.prefix }}
       - name: Build tests
         timeout-minutes: 15
         run: |
+          # Ghostty's source is there only when libghostty was just built. Keep it out of the cache.
+          rm -rf .build/ghostty-src
           scripts/ci-mtimes.sh
           swift build --build-tests
       - name: Save main's build
@@ -92,9 +92,7 @@ jobs:
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
-          path: |
-            .build
-            !.build/ghostty-src
+          path: .build
           key: ${{ steps.build.outputs.prefix }}${{ github.sha }}
       - name: Test
         # Build and runtime failures have separate logs. The offline suite takes about two minutes.

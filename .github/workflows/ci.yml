@@ -15,8 +15,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Skips the Mac when the same code already passed: a merge that main did not move under, or a
-  # change to documents, the website, or the version only.
+  # Skips the Mac when the same code already passed, such as a change to documents, the website, or
+  # the version only. A push to main counts only main's own passes, so each merge gets a clean build.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -66,9 +66,36 @@ jobs:
         with:
           path: Vendor
           key: ${{ steps.ghosttykit.outputs.cache-primary-key }}
+      # A pull request starts from main's last build and compiles only what differs. main itself and a
+      # run started by hand always build from nothing, so every merge is checked without the cache.
+      - name: Build cache key
+        id: build
+        run: |
+          xcode="$(xcodebuild -version | awk '/Build version/ { print $3 }')"
+          echo "prefix=build-$ImageOS-$xcode-${{ hashFiles('Package.swift', 'scripts/ghosttykit.sh', 'scripts/ghosttykit-libtool.patch', 'scripts/ci-mtimes.sh', '.github/workflows/ci.yml') }}-" >> "$GITHUB_OUTPUT"
+      - name: Restore main's build
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .build
+            !.build/ghostty-src
+          key: ${{ steps.build.outputs.prefix }}${{ github.sha }}
+          restore-keys: ${{ steps.build.outputs.prefix }}
       - name: Build tests
         timeout-minutes: 15
-        run: swift build --build-tests
+        run: |
+          scripts/ci-mtimes.sh
+          swift build --build-tests
+      - name: Save main's build
+        if: github.event_name == 'push'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .build
+            !.build/ghostty-src
+          key: ${{ steps.build.outputs.prefix }}${{ github.sha }}
       - name: Test
         # Build and runtime failures have separate logs. The offline suite takes about two minutes.
         timeout-minutes: 5

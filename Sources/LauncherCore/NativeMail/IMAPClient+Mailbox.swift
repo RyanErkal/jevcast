@@ -237,8 +237,8 @@ extension IMAPClient {
     public func renameMailbox(_ name: String, to newName: String) async throws {
         try await exclusive(retry: false) {
             _ = try await execute(IMAPCommand("RENAME").mailbox(name).mailbox(newName))
-            // A selected mailbox that changed its name is selected again by its new name.
-            if selected?.name == name { selected = nil }
+            // The server can keep the renamed mailbox open, so the next command starts afresh.
+            if selected?.name == name { disconnect() }
         }
     }
 

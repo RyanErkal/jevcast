@@ -73,10 +73,12 @@ final class NativeMailSignInLimitTests: XCTestCase {
         guard case .done = await sync.pass(.everything) else { return XCTFail("The pass failed") }
         _ = try await sync.syncClient.select("Archive")
         try await sync.actionClient.renameMailbox("Archive", to: "Kept")
-        XCTAssertEqual(server.connections, 1, "A rename does not sign in again")
-        _ = try await sync.syncClient.select("Kept")
+        // At once, with no SELECT between: the server still had the renamed folder open.
         try await sync.actionClient.deleteEmptyMailbox("Kept")
         XCTAssertNil(server.mailbox("Kept"))
+        _ = try await sync.syncClient.select("Sent")
+        try await sync.actionClient.deleteEmptyMailbox("Sent")
+        XCTAssertNil(server.mailbox("Sent"))
         await sync.stop()
     }
 

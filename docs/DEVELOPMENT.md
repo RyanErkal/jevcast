@@ -211,7 +211,7 @@ Change `AppIdentity.swift` and the `APP_NAME` and `BUNDLE_ID` lines in `scripts/
 
 ## CI
 
-CI skips the Mac when the same code already passed in the last seven days. `scripts/ci-tested.sh` decides, and lists the files that do not count as code. To run the tests anyway, start the CI workflow by hand or use Re-run all jobs.
+CI skips the Mac when the same code already passed in the last seven days. If it cannot tell, it runs the tests. `scripts/ci-tested.sh` decides, and lists the files that do not count as code. To run the tests anyway, start the CI workflow by hand or use Re-run all jobs.
 
 ## Diagnostic flags
 

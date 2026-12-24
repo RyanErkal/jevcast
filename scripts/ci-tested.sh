@@ -6,7 +6,7 @@
 #   GH_TOKEN           a token that can read Actions
 set -euo pipefail
 cd "$(dirname "$0")/.."
-UNTESTED='^(docs/|site/|packaging/|\.github/ISSUE_TEMPLATE/|\.github/pull_request_template\.md$|[^/]+\.md$|LICENSE$|scripts/version\.env$)'
+UNTESTED='^(docs/|site/|packaging/|[.]github/ISSUE_TEMPLATE/|[.]github/pull_request_template[.]md$|[^/]+[.]md$|LICENSE$|scripts/version[.]env$)'
 KEY="$(git ls-tree -r HEAD | awk -F'\t' -v skip="$UNTESTED" '$2 !~ skip' | git hash-object --stdin)"
 # A fork's run can upload any name, so only this repository's own runs count.
 FOUND="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=tested-$KEY&per_page=100" \

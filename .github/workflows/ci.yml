@@ -48,7 +48,7 @@ jobs:
         timeout-minutes: 15
         run: swift build --build-tests
       - name: Test
-        # Build and runtime failures have separate logs. The offline suite takes about two minutes.
+        # Build and runtime failures have separate logs. The offline suite takes about 90 seconds.
         timeout-minutes: 5
         env:
           # Tests use fixtures and must not reach real mail accounts or Apple Mail.
@@ -61,4 +61,4 @@ jobs:
           JEVCAST_SKIP_MAIL_DICTIONARY: "1"
           # Writes each test line at once, so a cancelled run's log shows the test that hung.
           NSUnbufferedIO: "YES"
-        run: swift test --skip-build
+        run: scripts/ci-test.sh

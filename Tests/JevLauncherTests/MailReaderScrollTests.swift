@@ -9,6 +9,23 @@ import XCTest
 @MainActor
 final class MailReaderScrollTests: XCTestCase {
     private var windows: [NSWindow] = []
+    private static var webKitIsWarm = false
+
+    /// These tests wait fixed times for a page. The first page in a process also starts WebKit, which
+    /// can take longer than that on a busy Mac, so it loads here first.
+    override func setUp() async throws {
+        guard !Self.webKitIsWarm else { return }
+        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 320, height: 300))
+        show(web, size: NSSize(width: 320, height: 300))
+        web.loadHTMLString("<p>Ready</p>", baseURL: nil)
+        let deadline = Date().addingTimeInterval(20)
+        while Date() < deadline {
+            let text = try? await web.evaluateJavaScript("document.body.innerText") as? String
+            if text?.contains("Ready") == true { Self.webKitIsWarm = true; return }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTFail("WebKit did not load a page in 20 seconds")
+    }
 
     override func tearDown() async throws {
         windows.forEach { $0.orderOut(nil) }

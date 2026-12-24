@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Runs the tests even when the same code already passed.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,7 +15,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Skips the Mac when the same code already passed: a merge that main did not move under, or a
+  # change to documents, the website, or the version only.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      key: ${{ steps.tested.outputs.key }}
+      tested: ${{ steps.tested.outputs.tested }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-tested.sh | tee -a "$GITHUB_OUTPUT"
   test:
+    needs: changes
+    # Runs unless the check said yes, so a failed check never skips the tests.
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.tested != 'true') }}
     # NSGlassEffectView needs the macOS 26 SDK, so the runner needs Xcode 26 or later.
     runs-on: macos-26
     # A libghostty build without the cache takes about 12 minutes.
@@ -62,3 +84,16 @@ jobs:
           # Writes each test line at once, so a cancelled run's log shows the test that hung.
           NSUnbufferedIO: "YES"
         run: swift test --skip-build
+      # The next run with the same code finds this and skips. A week limits how old a pass can be.
+      - name: Record the pass
+        if: needs.changes.outputs.key != ''
+        run: echo "$GITHUB_SHA" > "$RUNNER_TEMP/tested"
+      - name: Save the pass
+        if: needs.changes.outputs.key != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: tested-${{ needs.changes.outputs.key }}
+          path: ${{ runner.temp }}/tested
+          retention-days: 7
+          overwrite: true

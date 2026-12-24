@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Runs the tests even when the same code already passed.
+  # Tests even when the same code already passed.
   workflow_dispatch:
 
 permissions:
@@ -34,8 +34,8 @@ jobs:
         run: scripts/ci-tested.sh | tee -a "$GITHUB_OUTPUT"
   test:
     needs: changes
-    # Runs unless the check said yes, so a failed check never skips the tests.
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.tested != 'true') }}
+    # Runs unless the check said yes, so a failed check never skips the tests. A re-run always tests.
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || github.run_attempt > 1 || needs.changes.outputs.tested != 'true') }}
     # NSGlassEffectView needs the macOS 26 SDK, so the runner needs Xcode 26 or later.
     runs-on: macos-26
     # A libghostty build without the cache takes about 12 minutes.

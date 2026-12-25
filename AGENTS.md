@@ -37,6 +37,7 @@ The Terminal view (Hyper–T) runs the user's login shell with only what the use
 
 ## Checks and release
 
+GitHub runs no CI. The pre-push hook (`.githooks/pre-push`, installed for a clone and its worktrees with `scripts/install-hooks.sh`) builds and tests the exact commit being pushed, on this Mac or on the Mac named by `git config jevcast.checkHost`. Do not skip it with `--no-verify` unless the user asks.
 Run swift test and scripts/build.sh. Report real UI and permission testing separately from build proof.
 Checks never use the user's desktop. Tests use fakes or private pasteboards, never NSPasteboard.general, and never post keys or press ⌘V. Do not drive the app (posted keys, Hyper key presses, Computer Use, clicks, typing, its clipboard), and do not open, quit, relaunch, or install it, unless the user asks for that in the current session. Prove changes with tests and --snapshot-ui. When only a live check can prove a change, give the user the steps to do it.
 Public images come only from --snapshot-ui <dir> --demo. Never publish captures of real files or apps.

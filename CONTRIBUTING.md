@@ -10,6 +10,7 @@ You need Xcode 26 or later with its Metal Toolchain, and Zig 0.15. The app runs 
 brew install zig@0.15
 xcodebuild -downloadComponent MetalToolchain
 scripts/ghosttykit.sh           # libghostty for the Terminal view, built once
+scripts/install-hooks.sh        # runs the tests before each push
 swift test                      # all tests
 ARCHS=arm64 scripts/build.sh    # fast local build (scripts/build.sh builds both architectures)
 open "dist/Jevcast.app"
@@ -30,7 +31,7 @@ open "dist/Jevcast.app"
 
 ## Before you open a pull request
 
-1. `swift test` passes.
+1. `swift test` passes. GitHub runs no checks, so the pre-push hook is the only automatic one.
 2. `scripts/build.sh` builds the universal app.
 3. For a UI change, attach before and after images from `--snapshot-ui <dir> --demo` (see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)). Demo images contain no personal files.
 4. Say which checks you did on a real Mac (keyboard focus, permissions, window moves, voice) and which you did not. Build proof and hands-on proof are different things.

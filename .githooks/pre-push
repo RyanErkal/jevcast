@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Jevcast's CI. Before a push that changes code, builds and tests the exact
+# commit being pushed, in a checkout kept only for this. GitHub runs no checks.
+# Install once per clone, and again when this file changes: scripts/install-hooks.sh
+# The tests need a Mac. On another system, name one to use over SSH:
+#   git config jevcast.checkHost <ssh host>
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+# Hooks inherit git's environment; it must not leak into the other checkout.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+
+# In the home folder's Dev: the app protects ~/Library, so its tests fail there.
+checkout=Dev/jevcast-push-check
+zero=0000000000000000000000000000000000000000
+targets=()
+# stdin: <local ref> <local sha> <remote ref> <remote sha>, one line per ref.
+while read -r _local_ref local_sha _remote_ref remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue # deleting a remote branch
+  base=$remote_sha
+  if [ "$remote_sha" = "$zero" ] || ! git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+    base=$(git merge-base "$local_sha" origin/main 2>/dev/null || true)
+  fi
+  # Unknown base: check it. Known base: skip it when only docs changed.
+  if [ -n "$base" ]; then
+    files=$(git diff --name-only --no-renames "$base" "$local_sha") || files="(git diff failed)"
+    grep -qvE '^$|\.md$|^docs/' <<<"$files" || continue
+  fi
+  targets+=("$local_sha")
+done
+
+if [ "${#targets[@]}" -eq 0 ]; then
+  echo "pre-push: no code changes, skipping checks."
+  exit 0
+fi
+
+if [ "$(uname)" = Darwin ]; then
+  where="this Mac"
+  remote="$HOME/$checkout"
+  on_mac() { (cd "$HOME" && bash -c "$1"); }
+else
+  host=$(git config jevcast.checkHost || true)
+  if [ -z "$host" ]; then
+    echo "pre-push: the tests need a Mac. Run: git config jevcast.checkHost <ssh host>" >&2
+    exit 1
+  fi
+  where="$host"
+  remote="$host:$checkout"
+  on_mac() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "$1"; }
+fi
+if ! on_mac "mkdir -p $checkout && git init --quiet $checkout" </dev/null; then
+  echo "pre-push: cannot reach $where, so nothing was tested or pushed." >&2
+  echo "Wake it and push again, or skip the tests once with --no-verify." >&2
+  exit 1
+fi
+
+for sha in $(printf '%s\n' "${targets[@]}" | sort -u); do
+  echo "pre-push: checking $(git rev-parse --short "$sha") on $where"
+  git push --quiet --no-verify "$remote" "+$sha:refs/push-check/$sha" </dev/null
+  # lockf: one check at a time. caffeinate: the Mac stays awake for it.
+  on_mac "lockf -k -t 1800 $checkout.lock caffeinate -i bash -s -- $sha $checkout" <<'MAC'
+set -euo pipefail
+sha=$1
+cd "$HOME/$2"
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+# Tests use fixtures and must not reach real mail accounts, calendars or Apple Mail.
+export JEVCAST_MAIL_OFFLINE=1 JEVCAST_CALENDAR_OFFLINE=1 NSUnbufferedIO=YES
+export JEVCAST_SKIP_LIVE_MAIL_MODEL=1 JEVCAST_SKIP_MAIL_DICTIONARY=1
+git checkout --quiet --force --detach "$sha"
+git update-ref -d "refs/push-check/$sha"
+step() {
+  local name=$1 started=$SECONDS log=".build/push-check-$1.log"
+  shift
+  mkdir -p .build
+  if "$@" >"$log" 2>&1 </dev/null; then
+    echo "  ok    $name ($((SECONDS - started))s)"
+  else
+    echo "  FAIL  $name ($((SECONDS - started))s)"
+    grep -E 'error:|Fatal error' "$log" | head -n 40 || true
+    echo "---- last lines ----"
+    tail -n 25 "$log"
+    exit 1
+  fi
+}
+step libghostty scripts/ghosttykit.sh
+step build swift build --build-tests
+step tests swift test --skip-build
+# One total for each test module.
+grep -A1 "^Test Suite 'All tests' passed" .build/push-check-tests.log | grep -E 'Executed [0-9]+ tests' || true
+MAC
+done

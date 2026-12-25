@@ -16,11 +16,13 @@ cut -d/ -f1 "$WORK/tests" | sort -u > "$WORK/classes"
 grep -E "$TIMED" "$WORK/classes" > "$WORK/timed"
 grep -vE "$TIMED" "$WORK/classes" | grep '^LauncherCoreTests\.' > "$WORK/core"
 grep -v '^LauncherCoreTests\.' "$WORK/classes" > "$WORK/app"
+# Each line shows at once with its module's name, so a hung run's log shows the test that hung.
 run() {
   local start=$SECONDS status=0
   # A home of its own keeps one module's preferences out of the other.
   mkdir -p "$WORK/home-$1/Library/Preferences"
-  CFFIXED_USER_HOME="$WORK/home-$1" xcrun xctest -XCTest "$(paste -sd, "$WORK/$1")" "$BUNDLE" > "$WORK/$1.log" 2>&1 || status=$?
+  CFFIXED_USER_HOME="$WORK/home-$1" xcrun xctest -XCTest "$(paste -sd, "$WORK/$1")" "$BUNDLE" 2>&1 |
+    sed -l "s/^/[$1] /" | tee "$WORK/$1.log" || status=$?
   echo "$((SECONDS - start))" > "$WORK/$1.time"
   return $status
 }
@@ -31,9 +33,6 @@ wait "$core" || failed=1
 wait "$app" || failed=1
 run timed || failed=1
 ran=0
-for part in core app timed; do
-  echo "::group::$part"; cat "$WORK/$part.log"; echo "::endgroup::"
-done
 for part in core app timed; do
   count="$(sed -nE 's/.*Executed ([0-9]+) tests?,.*/\1/p' "$WORK/$part.log" | tail -1)"
   echo "$part: ${count:-0} tests in $(cat "$WORK/$part.time")s"

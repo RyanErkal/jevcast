@@ -192,11 +192,13 @@ final class DictationControllerTests: XCTestCase {
 
         controller.handle(.start)
         try await waitForMicrophone(controller)
+        // The engine records a cancel only once it is transcribing.
+        let deadline = Date().addingTimeInterval(2)
+        while engine.transcribeCount == 0, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
         controller.handle(.finish(duration: 1.0))
         XCTAssertTrue(controller.finishing)
 
         controller.setActive(false)
-        let deadline = Date().addingTimeInterval(2)
         while controller.finishing || !engine.wasCancelled, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertFalse(controller.finishing)
         XCTAssertTrue(overlay.hideCount >= 1)

@@ -22,7 +22,7 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
   fi
   # Unknown base: check it. Known base: skip it when only docs changed.
   if [ -n "$base" ]; then
-    files=$(git diff --name-only "$base" "$local_sha") || files="(git diff failed)"
+    files=$(git diff --name-only --no-renames "$base" "$local_sha") || files="(git diff failed)"
     grep -qvE '^$|\.md$|^docs/' <<<"$files" || continue
   fi
   targets+=("$local_sha")

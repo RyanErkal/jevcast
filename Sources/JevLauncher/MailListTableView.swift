@@ -8,6 +8,7 @@ struct MailListState: Equatable {
     let meta: MailListMetadata
     let selected: Set<Int64>
     let focused: Int64?
+    let topRequest: Int
     let highlight: String
     let compact: Bool
     let place: MailModel.Place
@@ -29,6 +30,7 @@ struct MailListState: Equatable {
         meta = model.listMetadata
         selected = model.selectedConversationRowIDs
         focused = model.selectedConversationRowID
+        topRequest = model.topRequest
         highlight = model.search.trimmingCharacters(in: .whitespaces)
         self.compact = compact
         place = model.place; placeTitle = model.placeTitle; searchScope = model.searchScope
@@ -44,7 +46,7 @@ struct MailListState: Equatable {
 
     /// `meta.key` holds the grouping's revision, so the conversations are not compared one by one.
     static func == (a: Self, b: Self) -> Bool {
-        a.meta.key == b.meta.key && a.selected == b.selected && a.focused == b.focused && a.highlight == b.highlight && a.compact == b.compact
+        a.meta.key == b.meta.key && a.selected == b.selected && a.focused == b.focused && a.topRequest == b.topRequest && a.highlight == b.highlight && a.compact == b.compact
             && a.place == b.place && a.placeTitle == b.placeTitle && a.searchScope == b.searchScope && a.isEmpty == b.isEmpty
             && a.awaitingFirstPage == b.awaitingFirstPage && a.hasMore == b.hasMore && a.olderOnServer == b.olderOnServer
             && a.bottom == b.bottom && a.bodySearch == b.bodySearch && a.canSearchServer == b.canSearchServer
@@ -140,6 +142,11 @@ struct MailListTableView: View, Equatable {
                 }
             }
             .onChange(of: state.focused) { _, id in if scrollsToSelection, let id { proxy.scrollTo(id) } }
+            // Mail opened: back to the first row, also when it was selected already.
+            .onChange(of: state.topRequest) { _, _ in
+                guard scrollsToSelection, let id = state.groups.first?.latest.summary.rowID else { return }
+                proxy.scrollTo(id, anchor: .top)
+            }
             // The list comes back after a reply in the panel, scrolled to the message it left.
             .onAppear {
                 guard scrollsToSelection, let id = state.focused else { return }

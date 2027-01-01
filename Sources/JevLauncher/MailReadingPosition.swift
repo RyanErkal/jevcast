@@ -2,12 +2,10 @@ import CryptoKit
 import Foundation
 import LauncherCore
 
-/// Only stable fingerprints go into preferences. Do not put subjects, addresses or search
-/// terms there. A reused row ID or a recreated mailbox must never restore the wrong message.
+/// The mailbox Mail opens on after a restart. Only a stable fingerprint goes into preferences, so
+/// a recreated mailbox never restores the wrong one.
 struct MailReadingPosition: Codable, Sendable {
     private let folder: String
-    private let message: String?
-    private let row: Int64?
 
     static func key(_ backend: MailBackend) -> String { "mailReadingPosition." + backend.rawValue }
 
@@ -16,12 +14,7 @@ struct MailReadingPosition: Codable, Sendable {
         return Data(SHA256.hash(data: Data(data.utf8))).base64EncodedString()
     }
 
-    private static func identity(_ message: MailSummary, _ mailbox: MailMailbox) -> String {
-        fingerprint([mailbox.url, message.messageKey, message.senderAddress, message.subject,
-                     String(message.date.timeIntervalSince1970)])
-    }
-
-    init?(place: MailModel.Place, selected: MailSummary?, boxes: [Int64: MailMailbox]) {
+    init?(place: MailModel.Place, boxes: [Int64: MailMailbox]) {
         switch place {
         case .inbox: folder = "inbox"
         case .allMail: folder = "all"
@@ -34,9 +27,6 @@ struct MailReadingPosition: Codable, Sendable {
             guard let box = boxes[id] else { return nil }
             folder = Self.fingerprint([box.url])
         }
-        row = selected?.rowID
-        if let selected, let box = boxes[selected.mailbox] { message = Self.identity(selected, box) }
-        else { message = nil }
     }
 
     func place(in boxes: [MailMailbox]) -> MailModel.Place? {
@@ -52,26 +42,15 @@ struct MailReadingPosition: Codable, Sendable {
         }
     }
 
-    func matches(_ candidate: MailSummary, in boxes: [MailMailbox], place: MailModel.Place) -> Bool {
-        guard row == candidate.rowID, let owner = boxes.first(where: { $0.rowID == candidate.mailbox }),
-              message == Self.identity(candidate, owner) else { return false }
-        let query = MailModel.query(place, "", boxes)
-        return !Set(query.mailboxes).isDisjoint(with: candidate.mailboxes)
-            && (!query.unreadOnly || !candidate.read) && (!query.flaggedOnly || candidate.flagged)
-    }
-
-    func read(root: String) -> (MailModel.Place, MailSummary?)? {
-        guard let boxes = try? MailStore.mailboxes(root: root), let place = place(in: boxes) else { return nil }
-        guard let row, let found = try? MailStore.messages(root: root, .init(mailboxes: [], rowIDs: [row])).first,
-              matches(found, in: boxes, place: place) else { return (place, nil) }
-        return (place, found)
+    func readPlace(root: String) -> MailModel.Place? {
+        (try? MailStore.mailboxes(root: root)).flatMap { place(in: $0) }
     }
 }
 
 extension MailModel {
     func rememberPosition() {
-        guard !isDemo, root != nil, search.isEmpty, filter.isEmpty, let mailDefaults,
-              let position = MailReadingPosition(place: place, selected: selected, boxes: mailboxIndex),
+        guard !isDemo, root != nil, let mailDefaults,
+              let position = MailReadingPosition(place: place, boxes: mailboxIndex),
               let data = try? JSONEncoder().encode(position) else { return }
         mailDefaults.set(data, forKey: MailReadingPosition.key(MailBackend.current))
     }

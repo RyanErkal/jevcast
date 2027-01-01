@@ -92,23 +92,13 @@ final class MailReliabilityTests: XCTestCase {
         XCTAssertFalse(mail.sending)
     }
 
-    func testReadingPositionRejectsReusedRowAndWrongAccount() throws {
+    func testReadingPositionRejectsTheWrongAccount() throws {
         let inbox = MailMailbox(rowID: 7, url: "imap://alpha/INBOX", unread: 0, total: 1)
         let other = MailMailbox(rowID: 7, url: "imap://beta/INBOX", unread: 0, total: 1)
-        let date = Date()
-        func row(_ key: String) -> MailSummary {
-            .init(rowID: 31, mailbox: 7, subject: "Confidential", senderName: "", senderAddress: "sam@example.test",
-                  snippet: "", date: date, read: true, flagged: false, conversation: 0, messageKey: key)
-        }
-        let position = try XCTUnwrap(MailReadingPosition(place: .mailbox(7), selected: row("a"), boxes: [7: inbox]))
+        let position = try XCTUnwrap(MailReadingPosition(place: .mailbox(7), boxes: [7: inbox]))
         XCTAssertEqual(position.place(in: [inbox]), .mailbox(7))
         XCTAssertNil(position.place(in: [other]))
-        XCTAssertTrue(position.matches(row("a"), in: [inbox], place: .mailbox(7)))
-        XCTAssertFalse(position.matches(row("b"), in: [inbox], place: .mailbox(7)))
-        XCTAssertFalse(position.matches(row("a"), in: [other], place: .mailbox(7)))
-        let encoded = String(decoding: try JSONEncoder().encode(position), as: UTF8.self)
-        XCTAssertFalse(encoded.contains("Confidential"))
-        XCTAssertFalse(encoded.contains("sam@example.test"))
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(position), as: UTF8.self).contains("alpha"))
     }
 
     func testAnswerScopeSeparatesVersionsAccountsAndOccurrences() throws {

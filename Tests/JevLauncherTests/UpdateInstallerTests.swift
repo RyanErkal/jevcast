@@ -71,6 +71,15 @@ final class UpdateInstallerTests: XCTestCase {
         XCTAssertEqual(version(update.app), "2.0.0")
     }
 
+    func testAReadOnlyFolderCannotUpdate() throws {
+        let app = try makeApp("installed", version: "1.0.0")
+        XCTAssertTrue(UpdateInstaller.isWritable(app))
+        let parent = app.deletingLastPathComponent().path
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: parent)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: parent) }
+        XCTAssertFalse(UpdateInstaller.isWritable(app))
+    }
+
     func testRefusesAnAppWithoutTheReleaseSignature() async throws {
         let app = try makeApp("installed", version: "1.0.0")
         let release = try makeRelease(version: "2.0.0", contains: "2.0.0")

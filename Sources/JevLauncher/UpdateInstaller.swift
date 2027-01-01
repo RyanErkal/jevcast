@@ -48,7 +48,7 @@ struct UpdateInstaller: Sendable {
     static let live = UpdateInstaller(
         isSupported: {
             let app = Bundle.main.bundleURL
-            return app.pathExtension == "app" && (try? check(app)) != nil
+            return app.pathExtension == "app" && isWritable(app) && (try? check(app)) != nil
         },
         prepare: { try await prepare($0, replacing: Bundle.main.bundleURL) },
         quit: {
@@ -75,8 +75,7 @@ struct UpdateInstaller: Sendable {
                         check: (URL) throws -> Void = { try UpdateInstaller.check($0) }) async throws -> StagedUpdate {
         guard let archive = release.archive else { throw UpdateInstallError.noArchive }
         let files = FileManager.default
-        let parent = app.deletingLastPathComponent().path
-        guard files.isWritableFile(atPath: parent), files.isWritableFile(atPath: app.path) else { throw UpdateInstallError.notWritable(parent) }
+        guard isWritable(app) else { throw UpdateInstallError.notWritable(app.deletingLastPathComponent().path) }
 
         let installed = fileIDs(of: app)
         var request = URLRequest(url: archive)
@@ -97,6 +96,11 @@ struct UpdateInstaller: Sendable {
             try? files.removeItem(at: folder)
             throw error
         }
+    }
+
+    /// False on a mounted disk image or in a folder this user cannot change.
+    static func isWritable(_ app: URL) -> Bool {
+        [app, app.deletingLastPathComponent()].allSatisfy { FileManager.default.isWritableFile(atPath: $0.path) }
     }
 
     /// Accepts only an intact app with Jevcast's bundle ID, signed by the release team.

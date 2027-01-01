@@ -81,14 +81,17 @@ extension LauncherModel {
             let outcome: Result<[LauncherResult], Error>
             do { outcome = .success(try await source.load(filter)) } catch { outcome = .failure(error) }
             guard !Task.isCancelled, self.visible, self.revision == current else { return }
+            let rows: [LauncherResult]
             switch outcome {
-            case .success(let rows):
-                self.sourceRows = (self.viewRow(for: sourceQuery) + rows).map { row in var row = row; row.section = .named(source.section); return row }
+            case .success(let matches):
+                rows = self.viewRow(for: sourceQuery) + matches
                 self.sourceProblem = nil
             case .failure(let error):
-                self.sourceRows = []
-                self.sourceProblem = error as? SourceProblem ?? SourceProblem(text: error.localizedDescription)
+                let problem = error as? SourceProblem ?? SourceProblem(text: error.localizedDescription)
+                rows = sourceQuery.kind == .calendar && problem.access == nil ? self.viewRow(for: sourceQuery) : []
+                self.sourceProblem = problem
             }
+            self.sourceRows = rows.map { row in var row = row; row.section = .named(source.section); return row }
             self.isLoadingSource = false
             self.rebuild()
         }

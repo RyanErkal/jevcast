@@ -131,7 +131,8 @@ import XCTest
     func testSiteKeywordsKeepTheirSearchText() {
         let model = makeModel(); defer { model.end() }
         for (query, title) in [("gh list issues", "Search GitHub for list issues"), ("gh find files", "Search GitHub for find files"),
-                               ("yt latest images", "Search YouTube for latest images"), ("search github for list views", "Search GitHub for list views")] {
+                               ("yt latest images", "Search YouTube for latest images"), ("search github for list views", "Search GitHub for list views"),
+                               ("gh /api/users", "Search GitHub for /api/users"), ("gh list desktop", "Search GitHub for list desktop")] {
             model.updateQuery(query, typed: true)
             XCTAssertFalse(model.isFileSearch, query)
             XCTAssertEqual(model.selected?.title, title, query)
@@ -174,6 +175,8 @@ import XCTest
         let model = makeModel(); defer { model.end() }
         for query in ["find invoice", "list invoices", "pdfs in downloads", "recent downloads", "files modified today", "find github notes",
                       "calendar pdf", "mail folder", "reminders in documents", "gh notes in downloads", "maps kind:pdf", "gh ~/Dev/notes.txt",
+                      #"gh report in "/tmp/Private Projects""#, "gh report from /tmp/Private", #"yt report within "/opt/Work Notes""#,
+                      #"search github for report in:"/tmp/Private Projects""#,
                       "find todo list", "~/Documents/timer list.txt", "kind:unknown mail"] {
             model.updateQuery(query, typed: true)
             XCTAssertTrue(model.isFileSearch, query)

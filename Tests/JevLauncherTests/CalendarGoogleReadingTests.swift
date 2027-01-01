@@ -93,6 +93,28 @@ final class CalendarGoogleReadingTests: XCTestCase {
         XCTAssertEqual(requests.value, 0)
     }
 
+    func testMissingSavedEventsKeepOpenCalendarAvailableForAnUnfilteredSearch() async throws {
+        let preferences = Preferences(defaults: defaults)
+        preferences.voiceEnabled = false; preferences.jevEnabled = false; preferences.fileFolders = []
+        let model = LauncherModel(preferences: preferences, catalogue: AppCatalogue(loadCache: false),
+                                  keys: JevKeyCache(key: nil), clipboard: ClipboardHistory(pasteboard: FakePasteboard()))
+        model.sources[.calendar] = CalendarSource(google: try await accounts(savedDays: nil), access: { .denied })
+        model.makePage = { _ in nil }
+        var opened: String?
+        model.openView = { opened = $0 }
+        model.begin(); defer { model.end() }
+        model.updateQuery("calendar", typed: true)
+        try await until { model.sourceProblem != nil }
+        XCTAssertTrue(model.notice?.text.contains("Open Calendar") == true)
+        guard model.selected?.id == "view:calendar" else { return XCTFail("Open Calendar should be selected") }
+        model.execute()
+        try await until { opened == "calendar" }
+        model.updateQuery("calendar dentist", typed: true)
+        try await until { model.sourceProblem != nil }
+        XCTAssertTrue(model.sourceRows.isEmpty)
+        XCTAssertEqual(requests.value, 0)
+    }
+
     func testATurnedOffCalendarAndASignedOutAccountAreNotRead() async throws {
         let google = try await accounts(), account = google.all[0]
         let range = DateInterval(start: today, end: day(2))

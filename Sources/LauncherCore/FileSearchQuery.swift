@@ -232,7 +232,7 @@ public struct FileSearchQuery: Equatable, Sendable {
             }
         }
 
-        func setScope(_ value: String) {
+        func setScope(_ value: String, explicit: Bool = true) {
             let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleaned.isEmpty else {
                 parts.error = "Add a folder after in:."
@@ -254,6 +254,7 @@ public struct FileSearchQuery: Equatable, Sendable {
             } else {
                 parts.error = "Use Downloads, Desktop, Documents, or a quoted path after in:."
             }
+            if explicit, parts.scope != nil || parts.scopePath != nil { parts.hasLocalFilter = true }
             parts.explicitIntent = true
         }
 
@@ -309,7 +310,6 @@ public struct FileSearchQuery: Equatable, Sendable {
                     index += 1
                 }
                 parts.namesFiles = true
-                if parts.scope != nil || parts.scopePath != nil { parts.hasLocalFilter = true }
                 continue
             }
 
@@ -344,7 +344,6 @@ public struct FileSearchQuery: Equatable, Sendable {
                 if let nextValue {
                     setScope(nextValue)
                     parts.namesFiles = true
-                    if parts.scope != nil || isHomePath(nextValue) { parts.hasLocalFilter = true }
                     index += 2
                 } else {
                     parts.error = "Add Downloads, Desktop, Documents, or a quoted path after \(raw)."
@@ -391,7 +390,7 @@ public struct FileSearchQuery: Equatable, Sendable {
             }
 
             if explicitFileContext, lower == "downloads" || lower == "desktop", parts.scope == nil, parts.scopePath == nil {
-                setScope(lower)
+                setScope(lower, explicit: false)
                 explicitFileContext = true
                 index += 1
                 continue

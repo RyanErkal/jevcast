@@ -150,7 +150,7 @@ final class MailKeysTests: XCTestCase {
         XCTAssertTrue(MailPage(mail: model).showsSidebar, "Snapshots and tests keep nothing")
     }
 
-    func testOpeningMailKeepsThePlaceAndAKeptDraftStaysClosed() {
+    func testOpeningMailShowsTheInboxAndAKeptDraftStaysClosed() {
         let model = demo()
         model.place = .flagged
         model.compose(to: "ann@example.com")
@@ -161,7 +161,7 @@ final class MailKeysTests: XCTestCase {
         // The launcher makes a new page each time Mail opens.
         let next = MailPage(mail: model)
         next.resume()
-        XCTAssertEqual(model.place, .flagged, "Mail opens on the mailbox you left")
+        XCTAssertEqual(model.place, .inbox, "Mail always opens on the Inbox")
         XCTAssertFalse(next.composing, "A draft you closed stays closed")
         XCTAssertEqual(model.draft?.body, "Kept")
     }

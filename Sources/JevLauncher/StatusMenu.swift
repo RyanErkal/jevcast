@@ -29,7 +29,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         item.menu = menu
         self.item = item
         // A dot for an available update or for automations that need you.
-        subscription = updates.$state.map { state -> Bool in if case .available = state { return true } else { return false } }
+        subscription = updates.$state.map { UpdateChecker.release(in: $0) != nil }
             .combineLatest(automations.$attentionCount)
             .sink { [weak self] update, waiting in
                 guard let self else { return }
@@ -65,8 +65,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         guard let commands else { return }
-        if let release = updates.available {
-            menu.addItem(withTitle: "Update to \(release.version)…", action: #selector(openUpdate), keyEquivalent: "").target = self
+        if updates.available != nil {
+            menu.addItem(withTitle: updates.actionTitle, action: updates.isInstalling ? nil : #selector(installUpdate), keyEquivalent: "").target = self
             menu.addItem(.separator())
         }
         let open = menu.addItem(withTitle: isOpen() ? "Hide \(AppIdentity.name)" : "Open \(AppIdentity.name)", action: #selector(toggleLauncher), keyEquivalent: preferences.hotkey.keyEquivalent)
@@ -132,7 +132,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         let first = automations.needsYou.first
         automations.openWindow?(first?.automationID, first?.id)
     }
-    @objc private func openUpdate() { if let release = updates.available { Frontmost.open(release.page) } }
+    @objc private func installUpdate() { updates.update() }
     @objc private func fix(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let tab = SettingsWindow.Tab(rawValue: raw) else { return }
         if tab == .ai { UserDefaults.standard.set(AISettings.Part.jev.rawValue, forKey: "settingsAIPart") }

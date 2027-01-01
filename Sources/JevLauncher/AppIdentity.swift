@@ -12,6 +12,11 @@ enum AppIdentity {
     static let issues = URL(string: "https://github.com/RyanErkal/jevcast/issues")!
     static let releases = URL(string: "https://github.com/RyanErkal/jevcast/releases")!
     static let latestReleaseAPI = URL(string: "https://api.github.com/repos/RyanErkal/jevcast/releases/latest")!
+    /// The signed app that `scripts/release.sh` attaches to each release.
+    static let releaseArchive = "Jevcast.zip"
+    /// The Apple team that signs releases. An update must carry this team's signature, and only a copy signed by it
+    /// updates itself: another signature would lose the app's macOS permissions.
+    static let releaseTeam = "MG9FLHL99Y"
     static let typeSafe = URL(string: "https://typesafe.ai")!
 
     /// The app's marketing version, or "0.0.0" when this code runs outside the

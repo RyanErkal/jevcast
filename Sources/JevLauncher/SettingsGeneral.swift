@@ -66,15 +66,15 @@ struct GeneralSettings: View {
             HStack {
                 Text(updateStatus).font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                if let release = updates.available {
-                    Button("Download \(release.version)") { Frontmost.open(release.page) }.controlSize(.small)
+                if updates.available != nil {
+                    Button(updates.actionTitle) { updates.update() }.controlSize(.small).disabled(updates.isInstalling)
                 } else {
                     Button("Check Now") { updates.checkAndReport() }.controlSize(.small).disabled(updates.state == .checking)
                 }
             }
         } header: { Text("Network") } footer: {
             InfoCaption("Change Jev and AI writing in Settings › AI.",
-                        detail: "HTML mail loads web images, fonts, and styles unless you turn that off in Settings › Mail. The update check asks GitHub for the newest version and sends nothing else. Tailnet checks ask your other Tailscale devices, only at their Tailscale addresses, for their load and the pages they share. Jev gets request text and candidate names. AI writing gets only what Settings › AI › Writing allows. File paths, clipboard history, and audio are never sent.")
+                        detail: "HTML mail loads web images, fonts, and styles unless you turn that off in Settings › Mail. The update check asks GitHub for the newest version and sends nothing else. An update downloads from GitHub only when you click it. Tailnet checks ask your other Tailscale devices, only at their Tailscale addresses, for their load and the pages they share. Jev gets request text and candidate names. AI writing gets only what Settings › AI › Writing allows. File paths, clipboard history, and audio are never sent.")
         }
         if !preferences.tailnetHiddenPages.isEmpty {
             Section("Hidden Tailnet Pages") {
@@ -101,7 +101,7 @@ struct GeneralSettings: View {
     }
     private var updateStatus: String {
         switch updates.state {
-        case .available(let release): return "Version \(release.version) is available. You have \(AppIdentity.version)."
+        case .available(let release), .installing(let release), .ready(let release): return "Version \(release.version) is available. You have \(AppIdentity.version)."
         case .checking: return "Checking…"
         default: return "Version \(AppIdentity.version)."
         }

@@ -52,7 +52,7 @@ private struct RunnerSettingsSection: View {
                 Spacer()
                 switch center.runnerStatus {
                 case .off, .failed: Button("Turn On") { center.turnOnRunner() }.controlSize(.small)
-                case .unsignedBuild: EmptyView()
+                case .unsignedBuild, .finishing: EmptyView()
                 default: Button("Turn Off") { center.turnOffRunner() }.controlSize(.small)
                 }
             }
@@ -74,7 +74,7 @@ private struct RunnerSettingsSection: View {
     private var color: Color {
         switch center.runnerStatus {
         case .running: return .green
-        case .starting, .needsApproval, .staleHelper: return .orange
+        case .starting, .needsApproval, .staleHelper, .finishing: return .orange
         case .notResponding, .failed: return .red
         case .off, .unsignedBuild: return .secondary
         }
@@ -90,6 +90,7 @@ private struct RunnerSettingsSection: View {
         case .running(let since): return "Checking schedules every 30 seconds. Started " + since.formatted(.relative(presentation: .named)) + "."
         case .notResponding: return "It is registered, but it has not checked in for over 90 seconds. Turn it off and on again."
         case .staleHelper(let version): return "A runner from another copy or version (\(version)) is checking in instead of this app's runner. Turn it off and on again."
+        case .finishing: return "Jevcast was updated. The new runner takes over when the current runs end."
         case .failed: return "The runner could not start. Reinstall Jevcast if this stays."
         }
     }

@@ -20,7 +20,7 @@ Only the newest release gets security fixes. Update from **Check for Updates…*
 - A script task that runs a program or arguments the user did not type or approve.
 - Script secrets that leave the Keychain other than to the script that uses them.
 - Misuse of the Accessibility or Input Monitoring permission, for example moving or reading windows the user did not target, or keeping or sending typing beyond the Hyper and dictation keys.
-- Update checks that could make the app download or open something the user did not choose.
+- Update checks that could make the app download or open something the user did not choose, or an update that installs without a valid signature from the release team.
 - Leaks of mail account passwords, or mail sent to a server other than the account's own, or without TLS.
 - Server replies that crash the app or make it write outside its mail folder.
 
@@ -31,6 +31,6 @@ Only the newest release gets security fixes. Update from **Check for Updates…*
 - Automations run the `codex` or `claude` CLI that the user installed and signed in to. Access is enforced by the CLI's sandbox or a fixed tool list, not by prompt text. Jevcast never passes a bypass or full-access flag, and it removes API-key variables from agent runs. What those CLIs send to their providers is outside Jevcast.
 - Mail HTML never runs scripts. It loads web images, fonts, and style sheets by default, so a sender can see when a message opens. The user can turn this off in the mail window.
 - Apple Events use fixed script text. Values reach a script only as arguments.
-- The update check only reads the version and page of the newest GitHub release. It never downloads or installs anything.
+- The update check only reads the newest GitHub release. The app downloads it only when the user clicks Update, and installs it only when it is intact and signed by the same Apple team as the installed copy.
 - The TypeSafe or OpenRouter key is stored in the macOS Keychain. It is sent only to `api.typesafe.ai` or `openrouter.ai`. Script secrets are stored in the Keychain too.
 - Clipboard history, dictation transcripts, and automation files are readable only by the user's account. Another process that runs as the same user can still read them.

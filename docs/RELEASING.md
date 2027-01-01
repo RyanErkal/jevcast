@@ -17,7 +17,17 @@ The public install route is the source repository:
    ```
 
 6. Do the hands-on checks below with the built app from `dist/`.
-7. Publish the source and release notes on GitHub.
+7. In Terminal on the Mac with the signing certificate, run
+   `scripts/release.sh --update-only --draft-release`. It makes `dist/Jevcast.zip`
+   and a draft GitHub release with it. Check the draft, then publish it.
+
+Installed copies update from `Jevcast.zip`, so attach it before the release is
+public. Without it, Update opens the release page. With a Developer ID
+certificate, run `scripts/release.sh --draft-release` instead; it also makes
+the notarized DMG.
+
+Versions before 1.29.0 cannot update themselves. Install 1.29.0 by hand
+once.
 
 The website and README must keep the source install prompt current. Keep
 release notes accurate about the artifacts that are available.
@@ -51,6 +61,8 @@ Unit tests cannot prove these. Do them on a Mac with a real keyboard, and record
 - [ ] With a TypeSafe or OpenRouter key, a loose request such as "make this window bigger" selects a window action.
 - [ ] `maps` shows the Maps app above Search Maps. `gh` shows Search GitHub first.
 - [ ] **Check for Updates…** reports the right result.
+- [ ] With an older signed version that has the updater (1.29.0 or later) installed, **Update to … and Restart** in the menu bar and in Settings › General installs the release and reopens Jevcast. The version is new, Accessibility and Microphone still work, and the old app is in the Trash.
+- [ ] The same click with an unfinished event open in Calendar does not quit. The menu then shows **Restart to Update**.
 - [ ] `port <n>` lists a real local server with CPU and memory. Picking it and pressing ⌫ twice stops it, and the launcher stays open.
 - [ ] A built-in command, such as Toggle Dark Mode, runs. Empty Trash asks for a second Return.
 - [ ] A command added in Settings › Library runs from the launcher.

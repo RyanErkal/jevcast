@@ -22,6 +22,8 @@ final class AutomationCenter: ObservableObject {
         case notResponding
         /// A runner from another version or file is beating, for example one left from before an update.
         case staleHelper(String)
+        /// After an update, the old runner finishes its runs and then hands over by itself.
+        case finishing
         case failed(String)
         var title: String {
             switch self {
@@ -32,10 +34,19 @@ final class AutomationCenter: ObservableObject {
             case .running: return "Running"
             case .notResponding: return "Not responding"
             case .staleHelper(let version): return "Old runner (\(version)) is running. Turn it off and on"
+            case .finishing: return "Finishing runs before the update"
             case .failed(let message): return "Failed: " + message
             }
         }
         var isRunning: Bool { if case .running = self { return true } else { return false } }
+        /// Why a run that was just queued does not start yet, or nil when it does.
+        var queuedNote: String? {
+            switch self {
+            case .running: return nil
+            case .finishing: return "Queued. It starts when the current runs finish."
+            default: return "Queued. It starts when the background runner is on (Settings › Automations)."
+            }
+        }
     }
 
     /// Detected CLI, with its version when it could be read.
@@ -283,9 +294,7 @@ final class AutomationCenter: ObservableObject {
     @discardableResult func runNow(_ id: String, test: Bool = false) -> Bool {
         if let a = automation(id), let problem = runProblem(a) { message = problem; return false }
         guard submit(.runNow(automationID: id, test: test)) else { return false }
-        if !runnerStatus.isRunning, !isolated {
-            message = "Queued. It starts when the background runner is on (Settings › Automations)."
-        }
+        if let note = runnerStatus.queuedNote, !isolated { message = note }
         return true
     }
     func cancel(_ run: RunRecord) { submit(.cancel(automationID: run.automationID, runID: run.id)) }

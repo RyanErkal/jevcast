@@ -1,23 +1,31 @@
 #!/bin/bash
 # Builds, signs, notarizes, and packages a release in dist/:
-#   Jevcast.app, Jevcast.dmg, Jevcast.dmg.sha256, and jevcast.rb (optional Homebrew cask)
+#   Jevcast.app, Jevcast.zip (the app updates itself from this file), Jevcast.dmg, Jevcast.dmg.sha256,
+#   and jevcast.rb (optional Homebrew cask)
 #
 # Usage:
 #   scripts/release.sh --version X.Y.Z   set the version, raise the build number, and stop
-#   scripts/release.sh [--unsigned] [--skip-tests] [--draft-release]
+#   scripts/release.sh [--update-only | --unsigned] [--skip-tests] [--draft-release]
+#     --update-only     Jevcast.zip only, signed with the Apple Development certificate and not notarized.
+#                       Installed copies signed by the same team can update from it; other Macs cannot open it.
+#                       Run it in Terminal on the Mac: over SSH the signing key is locked.
 #     --unsigned        ad-hoc signature, no notarization: checks the packaging steps only
 #     --skip-tests      do not run swift test first
-#     --draft-release   push the tag and create a draft GitHub release with the DMG and checksum
+#     --draft-release   push the tag and create a draft GitHub release with the files
 # Environment:
-#   SIGNING_IDENTITY  default: the first "Developer ID Application" identity in the keychain
+#   SIGNING_IDENTITY  default: the first "Developer ID Application" identity in the keychain, or the first
+#                     "Apple Development" identity with --update-only
 #   NOTARY_PROFILE    notarytool keychain profile (default: jevcast-notary), made once with
 #                     xcrun notarytool store-credentials jevcast-notary --apple-id <id> --team-id <team>
 set -euo pipefail
 cd "$(dirname "$0")/.."
 APP_NAME="Jevcast"
 DMG="dist/Jevcast.dmg"
+# Must match releaseArchive and releaseTeam in Sources/JevLauncher/AppIdentity.swift. AppIdentityTests checks this.
+ARCHIVE="dist/Jevcast.zip"
+RELEASE_TEAM="MG9FLHL99Y"
 NOTARY_PROFILE="${NOTARY_PROFILE:-jevcast-notary}"
-UNSIGNED=0 SKIP_TESTS=0 DRAFT=0
+UNSIGNED=0 UPDATE_ONLY=0 SKIP_TESTS=0 DRAFT=0
 step() { printf '\n==> %s\n' "$*"; }
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
@@ -30,23 +38,34 @@ while [ $# -gt 0 ]; do
       echo "scripts/version.env: $2 (build $((BUILD + 1))). Add a CHANGELOG.md section for $2, commit, then run scripts/release.sh."
       exit 0 ;;
     --unsigned) UNSIGNED=1; shift ;;
+    --update-only) UPDATE_ONLY=1; shift ;;
     --skip-tests) SKIP_TESTS=1; shift ;;
     --draft-release) DRAFT=1; shift ;;
     *) fail "Unknown option: $1" ;;
   esac
 done
+[ "$UNSIGNED" = 0 ] || [ "$UPDATE_ONLY" = 0 ] || fail "--unsigned and --update-only cannot be used together."
 source scripts/version.env
 TAG="v$VERSION"
 
 if [ "$UNSIGNED" = 1 ]; then
   IDENTITY="-"
+elif [ "$UPDATE_ONLY" = 1 ]; then
+  IDENTITY="${SIGNING_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -1)}"
+  [ -n "$IDENTITY" ] || fail "No valid Apple Development certificate in the keychain. Renew it in Xcode › Settings › Accounts › Manage Certificates."
 else
   IDENTITY="${SIGNING_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)}"
   [ -n "$IDENTITY" ] || fail "No Developer ID Application certificate in the keychain. Create one at developer.apple.com (Certificates, Identifiers & Profiles), or pass --unsigned for a local check."
   xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1 \
     || fail "No notarytool profile named $NOTARY_PROFILE. Run: xcrun notarytool store-credentials $NOTARY_PROFILE --apple-id <apple-id> --team-id <team-id>"
+fi
+if [ "$UNSIGNED" = 0 ]; then
   [ -z "$(git status --porcelain)" ] || fail "The working tree has uncommitted changes. Commit them so the release matches a commit."
   grep -q "^## \[$VERSION\]" CHANGELOG.md || fail "CHANGELOG.md has no \"## [$VERSION]\" section."
+  # A tag left by an earlier try must name the source this build comes from.
+  if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+    [ "$(git rev-parse "$TAG^{commit}")" = "$(git rev-parse HEAD)" ] || fail "Tag $TAG already exists on another commit. Check out that commit, or raise the version."
+  fi
 fi
 
 if [ "$SKIP_TESTS" = 0 ]; then step "Tests"; swift test 2>&1 | tail -3; fi
@@ -58,6 +77,33 @@ BIN="$APP/Contents/MacOS/JevLauncher"
 # This lipo checks one architecture per call.
 for arch in arm64 x86_64; do lipo "$BIN" -verify_arch "$arch" || fail "The binary has no $arch slice."; done
 codesign --verify --strict --deep "$APP"
+if [ "$UNSIGNED" = 0 ]; then
+  # Installed copies refuse an update from any other team.
+  TEAM="$(codesign -dv "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+  [ "$TEAM" = "$RELEASE_TEAM" ] || fail "The app is signed by team $TEAM, not $RELEASE_TEAM. Installed copies would refuse it."
+fi
+
+# Makes a draft GitHub release with the given files.
+draft_release() {
+  step "Draft GitHub release $TAG"
+  local notes
+  notes="$(mktemp)"
+  awk -v v="$VERSION" 'index($0, "## [" v "]") == 1 {on=1; next} on && /^## / {exit} on {print}' CHANGELOG.md > "$notes"
+  git tag -a "$TAG" -m "$APP_NAME $VERSION" 2>/dev/null || echo "Tag $TAG already exists."
+  git push origin "$TAG"
+  gh release create "$TAG" "$@" --draft --verify-tag --title "$APP_NAME $VERSION" --notes-file "$notes"
+  rm -f "$notes"
+  echo "Draft created. Check it on GitHub, then publish it."
+}
+
+if [ "$UPDATE_ONLY" = 1 ]; then
+  step "Update archive"
+  rm -f "$ARCHIVE"
+  ditto -c -k --keepParent "$APP" "$ARCHIVE"
+  echo "Update:   $ARCHIVE ($(du -h "$ARCHIVE" | cut -f1))"
+  if [ "$DRAFT" = 1 ]; then draft_release "$ARCHIVE"; fi
+  exit 0
+fi
 
 notarize() {
   step "Notarize $1"
@@ -79,6 +125,9 @@ if [ "$UNSIGNED" = 0 ]; then
   rm -f "$ZIP"
   xcrun stapler staple "$APP"
 fi
+
+rm -f "$ARCHIVE"
+ditto -c -k --keepParent "$APP" "$ARCHIVE"
 
 step "Disk image"
 STAGE="$(mktemp -d dist/.dmg.XXXXXX)"
@@ -103,6 +152,7 @@ SHA="$(cut -d' ' -f1 "$DMG.sha256")"
 
 step "Done"
 echo "App:      $APP"
+echo "Update:   $ARCHIVE"
 echo "DMG:      $DMG ($(du -h "$DMG" | cut -f1))"
 echo "SHA-256:  $SHA"
 if [ "$UNSIGNED" = 1 ]; then
@@ -114,13 +164,4 @@ sed -e "s/^  version \".*\"/  version \"$VERSION\"/" -e "s/^  sha256 \".*\"/  sh
   packaging/homebrew/jevcast.rb > dist/jevcast.rb
 echo "Cask:     dist/jevcast.rb (optional; publish only after the GitHub release is public)"
 
-if [ "$DRAFT" = 1 ]; then
-  step "Draft GitHub release $TAG"
-  NOTES="$(mktemp)"
-  awk -v v="$VERSION" 'index($0, "## [" v "]") == 1 {on=1; next} on && /^## / {exit} on {print}' CHANGELOG.md > "$NOTES"
-  git tag -a "$TAG" -m "$APP_NAME $VERSION" 2>/dev/null || echo "Tag $TAG already exists."
-  git push origin "$TAG"
-  gh release create "$TAG" "$DMG" "$DMG.sha256" --draft --verify-tag --title "$APP_NAME $VERSION" --notes-file "$NOTES"
-  rm -f "$NOTES"
-  echo "Draft created. Check it on GitHub, then publish it."
-fi
+if [ "$DRAFT" = 1 ]; then draft_release "$ARCHIVE" "$DMG" "$DMG.sha256"; fi

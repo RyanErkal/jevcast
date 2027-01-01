@@ -1,10 +1,11 @@
 import Foundation
 
-/// A published release that is newer than the running app. The app never
-/// downloads or installs it; the user opens its page.
+/// A published release that is newer than the running app.
 struct AppRelease: Equatable, Sendable {
     let version: String
     let page: URL
+    /// The signed app attached to the release, or nil when there is none to install.
+    var archive: URL?
 }
 
 enum UpdateServiceError: Error, LocalizedError, Equatable {
@@ -50,11 +51,19 @@ struct UpdateService: Sendable {
         struct Payload: Decodable {
             let tag_name: String
             let html_url: URL
+            let assets: [Asset]?
+            struct Asset: Decodable { let name: String; let browser_download_url: URL }
         }
         guard let payload = try? JSONDecoder().decode(Payload.self, from: data) else { throw UpdateServiceError.invalidResponse }
         let version = payload.tag_name.hasPrefix("v") ? String(payload.tag_name.dropFirst()) : payload.tag_name
         guard !numbers(in: version).isEmpty else { throw UpdateServiceError.invalidResponse }
-        return AppRelease(version: version, page: payload.html_url)
+        let archive = payload.assets?.first { $0.name == AppIdentity.releaseArchive }?.browser_download_url
+        return AppRelease(version: version, page: payload.html_url, archive: archive.flatMap { isReleaseDownload($0) ? $0 : nil })
+    }
+
+    /// True for a file attached to one of this repository's releases.
+    static func isReleaseDownload(_ url: URL) -> Bool {
+        url.scheme == "https" && url.host == "github.com" && url.path.hasPrefix(AppIdentity.releases.path + "/download/")
     }
 
     /// Dot-separated numeric comparison: 1.10.0 is newer than 1.9.2, and 1.0 equals 1.0.0.

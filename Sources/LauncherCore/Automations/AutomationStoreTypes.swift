@@ -20,10 +20,12 @@ public struct RunnerHeartbeat: Codable, Equatable, Sendable {
     public var executable: String?
     /// `CFBundleVersion` of the runner's bundle. Nil from older runners.
     public var build: String?
+    /// True while a runner from before an update finishes its runs. It then hands over to the new one by itself.
+    public var draining: Bool?
     public init(pid: Int32, started: Date, heartbeat: Date, version: String, signedBuild: Bool,
-                executable: String? = nil, build: String? = nil) {
+                executable: String? = nil, build: String? = nil, draining: Bool? = nil) {
         self.pid = pid; self.started = started; self.heartbeat = heartbeat; self.version = version; self.signedBuild = signedBuild
-        self.executable = executable; self.build = build
+        self.executable = executable; self.build = build; self.draining = draining
     }
 
     /// True when this heartbeat comes from a runner other than the one in this app: another version,

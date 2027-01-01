@@ -115,5 +115,5 @@ final class LauncherSnapshotRig {
     var types = ["public.utf8-plain-text"]
     var text: String?
     func string() -> String? { text }
-    func write(_ text: String) -> Int { self.text = text; changeCount += 1; return changeCount }
+    func write(_ text: String) -> Int? { self.text = text; changeCount += 1; return changeCount }
 }

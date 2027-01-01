@@ -501,23 +501,37 @@ final class CalendarPage: ObservableObject, LauncherPage {
         events = Self.inOrder(Self.within(range, found))
         group()
     }
+    private struct Occurrence: Hashable {
+        let uid: String
+        let start: Date
+
+        init?(_ event: Event) {
+            guard let uid = event.uid, !uid.isEmpty else { return nil }
+            self.uid = uid
+            start = event.start
+        }
+    }
     /// Only merge the same iCalendar occurrence. Titles are never event identifiers.
     nonisolated static func merged(local: [Event], google: [Event]) -> [Event] {
-        struct Occurrence: Hashable { let uid: String; let start: Date }
-        func key(_ event: Event) -> Occurrence? {
-            guard let uid = event.uid, !uid.isEmpty else { return nil }
-            return Occurrence(uid: uid, start: event.start)
-        }
         var result = local, indexes: [Occurrence: Int] = [:]
         for (index, event) in local.enumerated() {
-            if let id = key(event) { indexes[id] = index }
+            if let id = Occurrence(event) { indexes[id] = index }
         }
         for event in google {
-            if let id = key(event), let index = indexes.removeValue(forKey: id) {
+            if let id = Occurrence(event), let index = indexes.removeValue(forKey: id) {
                 if event.editable || (event.googleTarget != nil && !result[index].editable) { result[index] = event }
             } else { result.append(event) }
         }
         return result
+    }
+    nonisolated static func addedByGoogle(_ google: [Event], to local: [Event]) -> [Event] {
+        var seen = Set(local.compactMap(Occurrence.init))
+        return google.compactMap { event in
+            if let occurrence = Occurrence(event), !seen.insert(occurrence).inserted { return nil }
+            var event = event
+            event.editable = false; event.googleTarget = nil
+            return event
+        }
     }
     /// The month on screen with a month either side, in whole weeks.
     private func fetchWindow(covering range: DateInterval) -> DateInterval {
@@ -635,6 +649,20 @@ final class CalendarPage: ObservableObject, LauncherPage {
         let found = try await account.load(range, refreshCalendars: refreshCalendars)
         if saves { account.saveEvents(found, in: range) }
         return events(found, of: account, calendars: account.calendars)
+    }
+
+    /// The events Calendar saved last for these accounts' chosen calendars, without asking Google.
+    /// An account's events count when they cover `needed`. `incomplete` is true when some of `range` has none.
+    static func savedGoogleEvents(_ accounts: [GoogleCalendarAccount], in range: DateInterval, covering needed: DateInterval) async -> (events: [Event], incomplete: Bool) {
+        var found: [Event] = [], incomplete = false
+        for account in accounts {
+            guard let saved = await account.savedEvents(covering: needed) else { incomplete = true; continue }
+            if saved.end < range.end { incomplete = true }
+            let inside = saved.events.filter { $0.start < range.end && ($0.end > range.start || $0.start >= range.start) }
+            found += events(inside, of: account, calendars: saved.calendars)
+        }
+        let current = Set(accounts.filter(\.connected).map(\.identity))
+        return (found.filter { $0.accountID.map(current.contains) == true }, incomplete)
     }
 
     private static func events(_ found: [GoogleCalendarEvent], of account: GoogleCalendarAccount, calendars: [GoogleCalendarInfo]) -> [Event] {

@@ -71,7 +71,7 @@ final class TextInserterTests: XCTestCase {
         let fakeBoard = FakePasteboard()
         let history = ClipboardHistory(pasteboard: fakeBoard, frontmost: { ClipSource(bundleID: "com.apple.Notes", name: "Notes") })
         history.setEnabled(true)
-        let restored = fakeBoard.write("secret-from-ignored-app")
+        let restored = try XCTUnwrap(fakeBoard.write("secret-from-ignored-app"))
         history.ignoreChangeCount(restored)
         history.poll()
         await history.settle()

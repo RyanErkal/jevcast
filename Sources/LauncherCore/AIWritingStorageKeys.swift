@@ -10,6 +10,7 @@ public enum AIWritingStorageKeys {
     public static let sendsSelection = "lunaSendsSelection"
     public static let sendsMail = "lunaSendsMail"
     public static let sendsCalendar = "lunaSendsCalendar"
+    public static let sendsGoogleCalendar = "aiWritingSendsGoogleCalendar"
     public static let sendsUnreadMail = "lunaSendsUnreadMail"
     public static let sendsDictation = "lunaSendsDictation"
     public static let activity = "lunaActivity"

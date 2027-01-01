@@ -11,11 +11,16 @@ extension LauncherModel {
     }
 
     private func exclusiveSearch(_ q: String) -> ExclusiveSearch? {
-        guard !isFileSearch else { return nil }
-        if let prefix = Self.prefix(for: q) { return .prefix(prefix) }
-        if let search = Symbols.query(q) { return .symbols(search) }
-        let lower = q.lowercased()
-        if ["timers", "timer list", "my timers", "cancel timer", "cancel timers"].contains(lower) { return .timers }
+        isFileSearch ? nil : exclusiveCommand(q)
+    }
+
+    func isExclusiveCommand(_ query: String) -> Bool { exclusiveCommand(query) != nil }
+
+    private func exclusiveCommand(_ query: String) -> ExclusiveSearch? {
+        if let prefix = Self.prefix(for: query) { return .prefix(prefix) }
+        if let search = Symbols.query(query) { return .symbols(search) }
+        let lower = query.lowercased()
+        if ["timers", "timer list", "list timers", "list my timers", "my timers", "cancel timer", "cancel timers"].contains(lower) { return .timers }
         if ["ans", "answers", "calc history", "calculator history", "history"].contains(lower), !answers.isEmpty { return .answers }
         return nil
     }
@@ -176,20 +181,24 @@ extension LauncherModel {
                 guard let self else { return }
                 if let error { self.showFailure(error.localizedDescription); return }
                 guard let pid = running?.processIdentifier else { return }
-                await self.arrangeWhenReady(action, pid: pid, appName: app.name)
+                do { try await self.arrangeWhenReady(action, pid: pid, appName: app.name) }
+                catch { self.showFailure(error.localizedDescription) }
             }
         }
     }
 
     /// Waits up to five seconds for a new app's first window, then arranges it.
-    func arrangeWhenReady(_ action: WindowAction, pid: pid_t, appName: String) async {
+    func arrangeWhenReady(_ action: WindowAction, pid: pid_t, appName: String) async throws {
         var lastError: Error?
         for _ in 0..<25 {
-            try? await Task.sleep(nanoseconds: 200_000_000)
-            do { try windows.execute(action, appPID: pid); return } catch { lastError = error }
-            if case WindowManagerError.accessibilityPermissionRequired = lastError! { break }
+            try await Task.sleep(nanoseconds: 200_000_000)
+            do { try windows.execute(action, appPID: pid); return }
+            catch {
+                lastError = error
+                if case WindowManagerError.accessibilityPermissionRequired = error { break }
+            }
         }
-        showFailure("\(appName) opened, but its window could not be arranged: \(lastError?.localizedDescription ?? "no window").")
+        throw LauncherError("\(appName) opened, but its window could not be arranged: \(lastError?.localizedDescription ?? "no window").")
     }
 
     // MARK: Site search in plain words
@@ -240,42 +249,33 @@ extension LauncherModel {
     }
 
     /// Runs each step in order. A window step arranges the app the step before it opened.
-    func run(_ workflow: Workflow) {
+    func run(_ workflow: WorkflowPlan) {
         Task { @MainActor [weak self, capture = windowCapture] in
             guard let self else { return }
             var lastApp: (pid: pid_t, name: String)?
-            for step in workflow.steps {
-                do {
-                    switch step.kind {
-                    case .app:
-                        guard let app = self.catalogue.entries.first(where: { $0.id == step.value }) else {
-                            throw LauncherError("An app in \(workflow.name) is no longer installed.")
-                        }
-                        if let url = app.launchURL.flatMap(URL.init(string:)) { Frontmost.open(url); continue }
+            do {
+                try await workflow.run { step in
+                    switch step {
+                    case .app(let app):
                         let config = NSWorkspace.OpenConfiguration(); config.activates = true
                         let running = try await Frontmost.openApplication(at: URL(fileURLWithPath: app.path), configuration: config)
                         lastApp = (running.processIdentifier, app.name)
-                    case .window:
-                        guard let action = WindowAction(rawValue: step.value) else { continue }
-                        if let lastApp { await self.arrangeWhenReady(action, pid: lastApp.pid, appName: lastApp.name) }
+                    case .settings(let url):
+                        guard Frontmost.open(url) else { throw LauncherError("That settings pane could not be opened.") }
+                    case .window(let action):
+                        if let lastApp { try await self.arrangeWhenReady(action, pid: lastApp.pid, appName: lastApp.name) }
                         else { try self.windows.execute(action, captured: await capture?.value) }
-                    case .command:
-                        guard let command = SystemCommands.command(id: step.value) else { continue }
+                    case .command(let command):
                         _ = try await CommandRunner.run(command)
-                    case .custom:
-                        guard let command = self.preferences.customCommands.first(where: { $0.id == step.value }) else { continue }
+                    case .custom(let command):
                         _ = try await CommandRunner.run(command)
-                    case .shortcut:
-                        try await CommandRunner.runShortcut(step.value)
-                    case .wait:
-                        let seconds = min(max(Double(step.value) ?? 1, 0), 30)
-                        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                    case .shortcut(let name):
+                        try await CommandRunner.runShortcut(name)
+                    case .wait(let seconds):
+                        try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
                     }
-                } catch {
-                    self.showFailure("\(workflow.name) stopped: \(error.localizedDescription)")
-                    return
                 }
-            }
+            } catch { self.showFailure(error.localizedDescription) }
         }
     }
 
@@ -301,15 +301,17 @@ extension LauncherModel {
     }
 }
 
-/// Pastes into the app in front, after the launcher has closed. Needs Accessibility access.
+/// Presses ⌘V after the launcher has closed. Needs Accessibility access.
 @MainActor
 enum Paster {
-    /// `post` presses ⌘V; the launcher passes its clipboard's, so a test's fake clipboard never types.
-    static func pasteSoon(post: @escaping @MainActor () -> Void = { TextInserter.postPaste() }) {
-        guard AXIsProcessTrusted() else { return }
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 180_000_000)
-            post()
-        }
+    /// Pastes only while `target` is in front and the clipboard still holds the write made at `change`.
+    /// Otherwise it presses nothing and leaves the clipboard as it is.
+    static func paste(_ change: Int, to target: pid_t?, on pasteboard: PasteboardReading, trusted: Bool,
+                      front: () -> pid_t?) async -> Bool {
+        guard trusted, let target, target != getpid() else { return false }
+        try? await Task.sleep(nanoseconds: 180_000_000)
+        guard !Task.isCancelled, pasteboard.changeCount == change, front() == target else { return false }
+        pasteboard.postPaste()
+        return true
     }
 }

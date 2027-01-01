@@ -87,7 +87,10 @@ extension LauncherModel {
         var allowed: Set<AIWritingContext> = [.typedText]
         if preferences.aiWritingSendsSelection { allowed.insert(.selectedText) }
         if preferences.aiWritingSendsMail { allowed.insert(.mailMessage) }
-        if preferences.aiWritingSendsCalendar { allowed.insert(.calendar) }
+        if preferences.aiWritingSendsCalendar {
+            allowed.insert(.calendar)
+            if preferences.aiWritingSendsGoogleCalendar { allowed.insert(.googleCalendar) }
+        }
         if preferences.aiWritingSendsUnreadMail { allowed.insert(.unreadMail) }
         if preferences.aiWritingSendsDictation { allowed.insert(.dictation) }
         return allowed
@@ -149,9 +152,10 @@ extension LauncherModel {
     func finishAIWritingAnswer(paste: Bool) {
         guard let answer = aiWritingAnswer else { return }
         guard !answer.isLoading, answer.error == nil, !answer.text.isEmpty else { return }
-        copy(answer.text)
+        guard let change = copy(answer.text) else { return }
+        let target = clipboardPasteTarget?()
         onClose?(true)
-        if paste || answer.replacesSelection { clipboard.pasteSoon() }
+        if paste || answer.replacesSelection { clipboard.pasteSoon(change, to: target) }
     }
 
     var aiWritingPrimaryTitle: String? {

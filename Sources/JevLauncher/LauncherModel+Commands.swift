@@ -201,6 +201,7 @@ extension LauncherModel {
             let phrase = "stop \(portName(listener)) on port \(listener.port)"
             return portOwner(listener) == .system ? phrase + ". It is a macOS service and may start again" : phrase
         case .command(let command): return command.title.lowercased()
+        case .workflow(let workflow): return "run " + workflow.commandsToConfirm.joined(separator: ", ") + " in “\(workflow.name)”"
         default: return result.title.lowercased()
         }
     }

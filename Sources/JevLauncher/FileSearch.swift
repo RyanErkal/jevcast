@@ -25,6 +25,8 @@ public struct FileEntry: Identifiable, Sendable, Equatable {
 protocol FileSearching: AnyObject {
     var onStatus: ((String) -> Void)? { get set }
     func stop()
+    /// Calls `completion` with matches as they arrive. An empty list means the search ended with
+    /// no match or an error, never that it is still running.
     func search(_ text: String, folders: [String], completion: @escaping ([FileEntry]) -> Void)
 }
 

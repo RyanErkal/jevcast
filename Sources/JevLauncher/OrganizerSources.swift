@@ -9,17 +9,26 @@ import LauncherCore
 final class CalendarSource: ThingSource {
     let section = "Calendar"
     private var store: EKEventStore { Permissions.events }
+    /// Connected Google accounts whose saved events are listed too. Nil lists this Mac's calendars only.
+    private let google: GoogleCalendarAccounts?
+    private let access: () -> EKAuthorizationStatus
+
+    init(google: GoogleCalendarAccounts? = nil,
+         access: @escaping () -> EKAuthorizationStatus = { EKEventStore.authorizationStatus(for: .event) }) {
+        self.google = google; self.access = access
+    }
 
     func load(_ filter: String) async throws -> [LauncherResult] {
-        switch EKEventStore.authorizationStatus(for: .event) {
-        case .fullAccess: break
-        case .notDetermined: throw SourceProblem(text: "Allow Calendar access to list your events.", access: .calendars)
-        default: throw SourceProblem(text: "Calendar access is off. Turn on Jevcast in Privacy & Security › Calendars.", access: .calendars)
+        let status = access(), readsMac = status == .fullAccess
+        let accounts = google?.connected ?? []
+        if !readsMac && accounts.isEmpty {
+            if status == .notDetermined { throw SourceProblem(text: "Allow Calendar access to list your events.", access: .calendars) }
+            throw SourceProblem(text: "Calendar access is off. Turn on Jevcast in Privacy & Security › Calendars.", access: .calendars)
         }
         let cal = Calendar.current
-        let today = cal.startOfDay(for: Date())
+        let now = Date(), today = cal.startOfDay(for: now)
         let words = filter.lowercased()
-        var start = Date(), end = cal.date(byAdding: .day, value: 2, to: today)!, text = ""
+        var start = now, end = cal.date(byAdding: .day, value: 2, to: today)!, text = ""
         switch words {
         case "": break
         case "today": end = cal.date(byAdding: .day, value: 1, to: today)!
@@ -27,22 +36,67 @@ final class CalendarSource: ThingSource {
         case "week", "this week", "next 7 days": end = cal.date(byAdding: .day, value: 7, to: today)!
         default: end = cal.date(byAdding: .day, value: 30, to: today)!; text = filter
         }
+        let saved = await CalendarPage.savedGoogleEvents(accounts, in: DateInterval(start: start, end: end),
+                                                         covering: DateInterval(start: start, end: min(end, start.addingTimeInterval(86_400))))
+        try Task.checkCancellation()
         // EventKit reads, filtering, and link detection run off the main thread; rows are built here.
-        nonisolated(unsafe) let store = store
-        let found = await Task.detached(priority: .userInitiated) { () -> [Found] in
-            let predicate = store.predicateForEvents(withStart: start, end: end, calendars: nil)
+        nonisolated(unsafe) let store: EKEventStore? = readsMac ? self.store : nil
+        let found = await Task.detached(priority: .userInitiated) { [start, end, text] () -> [(event: Found, link: URL?)] in
             // Cancelled events and invitations the user declined are not on their day.
-            let events = store.events(matching: predicate).filter { event in
+            let events = (store.map { $0.events(matching: $0.predicateForEvents(withStart: start, end: end, calendars: nil)) } ?? []).filter { event in
                 event.status != .canceled && !(event.attendees ?? []).contains { $0.isCurrentUser && $0.participantStatus == .declined }
-            }.sorted { $0.startDate < $1.startDate }
-            let matching = text.isEmpty ? events : events.filter { SearchRanking.score(query: text, title: $0.title ?? "") != nil }
-            return matching.prefix(60).map { Found(event: $0, link: MeetingLink.find(in: [$0.url?.absoluteString, $0.location, $0.notes])) }
+            }
+            let local = saved.events.isEmpty ? [] : events.map { event in
+                CalendarPage.Event(id: "", title: event.title ?? "", start: event.startDate, end: event.endDate, allDay: event.isAllDay, color: .blue,
+                                   uid: event.calendarItemExternalIdentifier)
+            }
+            var all: [Found] = events.map { .mac($0) }
+            all += CalendarPage.addedByGoogle(saved.events, to: local).map { .google($0) }
+            all.sort { $0.start < $1.start }
+            let matching = text.isEmpty ? all : all.filter { SearchRanking.score(query: text, title: $0.title) != nil }
+            return matching.prefix(60).map { ($0, $0.link) }
         }.value
         try Task.checkCancellation()
-        return found.enumerated().map { index, item in row(item.event, link: item.link, score: 3000 - Double(index)) }
+        if found.isEmpty && saved.incomplete { throw SourceProblem(text: "Open Calendar to load your Google events, then search again.") }
+        return found.enumerated().map { index, item in
+            let score = 3000 - Double(index)
+            switch item.event {
+            case .mac(let event): return row(event, link: item.link, score: score)
+            case .google(let event): return row(event, score: score)
+            }
+        }
     }
 
-    private struct Found: @unchecked Sendable { let event: EKEvent; let link: URL? }
+    private enum Found: @unchecked Sendable {
+        case mac(EKEvent), google(CalendarPage.Event)
+        var title: String { switch self { case .mac(let event): event.title ?? ""; case .google(let event): event.title } }
+        var start: Date { switch self { case .mac(let event): event.startDate; case .google(let event): event.start } }
+        var link: URL? {
+            switch self {
+            case .mac(let event): MeetingLink.find(in: [event.url?.absoluteString, event.location, event.notes])
+            case .google(let event): event.meetingURL
+            }
+        }
+    }
+
+    /// A Google event opens on its own web page. It is changed in Calendar, not from this list.
+    private func row(_ event: CalendarPage.Event, score: Double) -> LauncherResult {
+        let when = Self.when(start: event.start, end: event.end, allDay: event.allDay), link = event.meetingURL
+        var parts = [when, event.calendarName]
+        if !event.location.isEmpty { parts.append(event.location) }
+        if link != nil { parts.append("video call") }
+        var verbs: [Verb] = []
+        if let link { verbs.append(Verb(title: "Join Call") { Frontmost.open(link); return nil }) }
+        let page = event.webURL ?? URL(string: "https://calendar.google.com/")!
+        verbs.append(Verb(title: "Open in Google Calendar") { Frontmost.open(page); return nil })
+        verbs.append(Verb(title: "Copy Details", after: .keepOpen) {
+            copyText([event.title, when, event.location, link?.absoluteString ?? ""].filter { !$0.isEmpty }.joined(separator: "\n"))
+            return "Details copied."
+        })
+        return LauncherResult(id: "event:" + event.id + ":\(event.start.timeIntervalSince1970)", title: event.title,
+                              detail: parts.joined(separator: " · "), symbol: link != nil ? "video" : "calendar",
+                              action: .thing(Thing(verbs: verbs)), score: score)
+    }
 
     private func row(_ event: EKEvent, link: URL?, score: Double) -> LauncherResult {
         var parts = [Self.when(event)]
@@ -84,15 +138,17 @@ final class CalendarSource: ThingSource {
                               action: .thing(Thing(verbs: verbs)), score: score)
     }
 
+    static func when(_ event: EKEvent) -> String { when(start: event.startDate, end: event.endDate, allDay: event.isAllDay) }
+
     /// "Today 14:00–15:00", "Tomorrow, all day", "Fri 26 Sep 09:00–09:30".
-    static func when(_ event: EKEvent) -> String {
-        let day = dayName(event.startDate)
-        if event.isAllDay { return day + ", all day" }
-        let start = event.startDate.formatted(date: .omitted, time: .shortened)
-        let end = event.endDate.formatted(date: .omitted, time: .shortened)
+    static func when(start: Date, end: Date, allDay: Bool) -> String {
+        let day = dayName(start)
+        if allDay { return day + ", all day" }
+        let first = start.formatted(date: .omitted, time: .shortened)
+        let last = end.formatted(date: .omitted, time: .shortened)
         let now = Date()
-        if event.startDate <= now && event.endDate > now { return "Now until \(end)" }
-        return "\(day) \(start)–\(end)"
+        if start <= now && end > now { return "Now until \(last)" }
+        return "\(day) \(first)–\(last)"
     }
 
     static func dayName(_ date: Date) -> String {

@@ -6,10 +6,16 @@ import LauncherCore
 final class DictationSource: ThingSource {
     let section = "Dictation History"
     private let store: TranscriptStore
-    init(store: TranscriptStore = TranscriptStore(folder: DictationController.folder)) { self.store = store }
+    private let clipboard: ClipboardHistory
+    private let pasteTarget: () -> pid_t?
+    init(store: TranscriptStore = TranscriptStore(folder: DictationController.folder), clipboard: ClipboardHistory,
+         pasteTarget: @escaping () -> pid_t?) {
+        self.store = store; self.clipboard = clipboard; self.pasteTarget = pasteTarget
+    }
 
     func load(_ filter: String) async throws -> [LauncherResult] {
-        let store = self.store
+        let store = self.store, clipboard = self.clipboard
+        let target = pasteTarget()
         let (empty, matches) = await Task.detached(priority: .userInitiated) {
             let all = store.all()
             let terms = filter.split(whereSeparator: \.isWhitespace).map(String.init)
@@ -24,8 +30,15 @@ final class DictationSource: ThingSource {
         }
         return matches.prefix(100).enumerated().map { index, entry in
             let text = entry.text
-            let paste = Verb(title: "Paste Again", after: .close) { copyText(text); Paster.pasteSoon(); return nil }
-            let copy = Verb(title: "Copy", after: .stay) { copyText(text); return "Copied." }
+            let paste = Verb(title: "Paste Again", after: .close) {
+                guard let change = clipboard.copy(text) else { throw LauncherError("Could not copy to the clipboard.") }
+                clipboard.pasteSoon(change, to: target)
+                return nil
+            }
+            let copy = Verb(title: "Copy", after: .stay) {
+                guard clipboard.copy(text) != nil else { throw LauncherError("Could not copy to the clipboard.") }
+                return "Copied."
+            }
             let edit = Verb(title: "Edit Transcript", after: .stay) {
                 guard let value = Self.edited(text), value != text else { return nil }
                 try await store.edit(entry, text: value)

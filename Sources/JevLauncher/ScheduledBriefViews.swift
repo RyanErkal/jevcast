@@ -72,6 +72,7 @@ struct ScheduledBriefSettings: View {
     private func details(_ task: ScheduledBrief) -> String {
         var parts = [task.schedule.summary]
         if !task.contexts.isEmpty { parts.append("reads " + task.contexts.map(\.title).joined(separator: ", ").lowercased()) }
+        if center.leavesOutGoogle(task) { parts.append("leaves out Google Calendar") }
         let refused = center.refused(task)
         if !refused.isEmpty { parts.append("turn on " + refused.map(\.title).joined(separator: " and ").lowercased() + " below") }
         if let last = center.lastRun(of: task.id) { parts.append("last run " + last.date.formatted(.relative(presentation: .named)) + (last.succeeded ? "" : ", failed")) }

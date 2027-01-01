@@ -128,7 +128,8 @@ final class FileSearchRequest: @unchecked Sendable {
             let limit = metadataQuery.resultCount > maxScan ? " · " + FileSearch.narrowHint : ""
             status = "\(results.count) result\(results.count == 1 ? "" : "s") · \(parsed.filterSummary)" + limit
         }
-        report(status, lastPublished == results ? nil : results)
+        guard lastPublished != results, finished || !results.isEmpty else { report(status, nil); return }
+        report(status, results)
         lastPublished = results
     }
 

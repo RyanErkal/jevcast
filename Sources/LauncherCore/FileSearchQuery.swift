@@ -62,6 +62,11 @@ public struct FileSearchQuery: Equatable, Sendable {
     /// An explicit path supplied as the file request itself.
     public let explicitPath: String?
     public let isExplicitFileSearch: Bool
+    /// True when the words name files themselves: a file, folder, kind, path, or filter. False when
+    /// only a word such as "list" or "find" made the search explicit, which a command can also use.
+    public let namesFiles: Bool
+    /// True for a recognized filter or local folder, such as "kind:pdf" or "in downloads".
+    public let hasLocalFilter: Bool
     public let isValid: Bool
     public let validationError: String?
     public let filterSummary: String
@@ -76,6 +81,8 @@ public struct FileSearchQuery: Equatable, Sendable {
         scopePath = parsed.scopePath
         explicitPath = parsed.explicitPath
         isExplicitFileSearch = parsed.explicitIntent
+        namesFiles = parsed.namesFiles || parsed.hasLocalFilter
+        hasLocalFilter = parsed.hasLocalFilter
         isValid = parsed.error == nil
         validationError = parsed.error
         filterSummary = Self.makeSummary(
@@ -173,6 +180,8 @@ public struct FileSearchQuery: Equatable, Sendable {
         var scopePath: String?
         var explicitPath: String?
         var explicitIntent = false
+        var namesFiles = false
+        var hasLocalFilter = false
         var error: String?
     }
 
@@ -196,6 +205,7 @@ public struct FileSearchQuery: Equatable, Sendable {
         if isPath(trimmedText) {
             parts.explicitPath = trimmedText
             parts.explicitIntent = true
+            parts.hasLocalFilter = true
             return parts
         }
         let tokens = tokenize(text)
@@ -265,10 +275,12 @@ public struct FileSearchQuery: Equatable, Sendable {
                 let value = String(raw.drop { $0 != ":" }.dropFirst())
                 if let kind = kind(for: value) {
                     setKind(kind)
+                    parts.hasLocalFilter = true
                 } else {
                     parts.error = "Unknown file kind: \(value)."
                 }
                 parts.explicitIntent = true
+                parts.namesFiles = true
                 index += 1
                 continue
             }
@@ -277,10 +289,12 @@ public struct FileSearchQuery: Equatable, Sendable {
                 let value = String(raw.drop { $0 != ":" }.dropFirst())
                 if let modified = modified(for: value) {
                     setModified(modified)
+                    parts.hasLocalFilter = true
                 } else {
                     parts.error = "Use today, yesterday, week, last-week, month, or last-month after modified:."
                 }
                 parts.explicitIntent = true
+                parts.namesFiles = true
                 index += 1
                 continue
             }
@@ -294,6 +308,8 @@ public struct FileSearchQuery: Equatable, Sendable {
                     setScope(value)
                     index += 1
                 }
+                parts.namesFiles = true
+                if parts.scope != nil || parts.scopePath != nil { parts.hasLocalFilter = true }
                 continue
             }
 
@@ -327,6 +343,8 @@ public struct FileSearchQuery: Equatable, Sendable {
                 explicitFileContext = true
                 if let nextValue {
                     setScope(nextValue)
+                    parts.namesFiles = true
+                    if parts.scope != nil || isHomePath(nextValue) { parts.hasLocalFilter = true }
                     index += 2
                 } else {
                     parts.error = "Add Downloads, Desktop, Documents, or a quoted path after \(raw)."
@@ -340,6 +358,7 @@ public struct FileSearchQuery: Equatable, Sendable {
                 explicitFileContext = true
                 if let nextValue, let modified = modified(for: nextValue) {
                     setModified(modified)
+                    parts.namesFiles = true
                     index += 2
                 } else if let nextValue, ["this", "last", "past", "previous", "in", "from", "since", "on"].contains(fold(nextValue).lowercased()) {
                     index += 1
@@ -358,6 +377,7 @@ public struct FileSearchQuery: Equatable, Sendable {
                 }
                 setKind(kind)
                 parts.explicitIntent = true
+                parts.namesFiles = true
                 explicitFileContext = true
                 index += 1
                 continue
@@ -384,6 +404,8 @@ public struct FileSearchQuery: Equatable, Sendable {
                     parts.nameWords.append(raw)
                 }
                 parts.explicitIntent = true
+                parts.namesFiles = true
+                if isHomePath(raw) { parts.hasLocalFilter = true }
                 index += 1
                 continue
             }
@@ -391,6 +413,7 @@ public struct FileSearchQuery: Equatable, Sendable {
             if lower == "folder" || lower == "folders" {
                 setKind(.folder)
                 parts.explicitIntent = true
+                parts.namesFiles = true
                 index += 1
                 continue
             }
@@ -400,6 +423,7 @@ public struct FileSearchQuery: Equatable, Sendable {
                     parts.explicitIntent = true
                     explicitFileContext = true
                 }
+                if lower == "file" || lower == "files" { parts.namesFiles = true }
                 index += 1
                 continue
             }
@@ -474,6 +498,12 @@ public struct FileSearchQuery: Equatable, Sendable {
     private static func isPath(_ value: String) -> Bool {
         // A lone "/" is division in "100 / 4", not the root folder.
         (value.hasPrefix("/") && value.count > 1) || value.hasPrefix("~/") || value.lowercased().hasPrefix("file://")
+    }
+
+    /// A path that can only be on this Mac. "/api/users" can also be search text for a website.
+    private static func isHomePath(_ value: String) -> Bool {
+        let value = value.lowercased()
+        return ["~/", "file://", "/users/", "/volumes/"].contains(where: value.hasPrefix)
     }
 
     private static func isScopeValue(_ value: String) -> Bool {

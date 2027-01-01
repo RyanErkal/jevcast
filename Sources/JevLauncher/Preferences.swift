@@ -21,6 +21,8 @@ final class Preferences: ObservableObject {
     @Published var aiWritingSendsSelection: Bool { didSet { defaults.set(aiWritingSendsSelection, forKey: AIWritingStorageKeys.sendsSelection) } }
     @Published var aiWritingSendsMail: Bool { didSet { defaults.set(aiWritingSendsMail, forKey: AIWritingStorageKeys.sendsMail) } }
     @Published var aiWritingSendsCalendar: Bool { didSet { defaults.set(aiWritingSendsCalendar, forKey: AIWritingStorageKeys.sendsCalendar) } }
+    /// Events of directly connected Google accounts. Apart from `aiWritingSendsCalendar`, which was allowed for this Mac's calendars only.
+    @Published var aiWritingSendsGoogleCalendar: Bool { didSet { defaults.set(aiWritingSendsGoogleCalendar, forKey: AIWritingStorageKeys.sendsGoogleCalendar) } }
     @Published var aiWritingSendsUnreadMail: Bool { didSet { defaults.set(aiWritingSendsUnreadMail, forKey: AIWritingStorageKeys.sendsUnreadMail) } }
     /// AI writing cleans dictation transcripts. Off until the user turns it on.
     @Published var aiWritingSendsDictation: Bool { didSet { defaults.set(aiWritingSendsDictation, forKey: AIWritingStorageKeys.sendsDictation) } }
@@ -128,6 +130,7 @@ final class Preferences: ObservableObject {
         aiWritingSendsSelection = d.bool(forKey: AIWritingStorageKeys.sendsSelection)
         aiWritingSendsMail = d.bool(forKey: AIWritingStorageKeys.sendsMail)
         aiWritingSendsCalendar = d.bool(forKey: AIWritingStorageKeys.sendsCalendar)
+        aiWritingSendsGoogleCalendar = d.bool(forKey: AIWritingStorageKeys.sendsGoogleCalendar)
         aiWritingSendsUnreadMail = d.bool(forKey: AIWritingStorageKeys.sendsUnreadMail)
         aiWritingSendsDictation = d.bool(forKey: AIWritingStorageKeys.sendsDictation)
         dictationEnabled = d.bool(forKey: "dictationEnabled")

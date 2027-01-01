@@ -6,6 +6,11 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 - Jevcast updates itself. When a new version is on GitHub, click Update in the menu-bar menu or in Settings › General: Jevcast downloads it, checks that it is signed by the same developer, and reopens as the new version. Permissions and settings stay, and the old version goes to the Trash. Copies you built yourself still open the release page.
 - The automation runner restarts itself after an update, once its current runs finish. Queued runs carry over.
+- Snippets no longer insert private clipboard items. A delayed paste stops if you switch apps or copy something else first.
+- If Jevcast cannot read the clipboard history index, it keeps the saved history intact. New copies stay in memory until you repair the index and click Retry or quit Jevcast.
+- Workflows check their steps before starting, ask you to confirm disruptive commands, and stop at the first failed step.
+- Pressing Return while local results load no longer starts an unintended web search. Commands such as `list my reminders` no longer start a file search.
+- Calendar search includes saved events from selected Google calendars. You can include them in scheduled briefs with a separate switch in Settings › AI › Writing.
 
 ## [1.28.2] - 2027-01-01
 

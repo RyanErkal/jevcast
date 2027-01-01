@@ -43,13 +43,13 @@ extension LauncherModel {
         case .help: made = HelpSource()
         case .cleanup: made = CleanupSource(preferences: preferences)
         case .taskRuns: made = TaskRunsSource(tasks: scheduledBriefs, openRun: { [weak self] in self?.openTaskRun?($0) })
-        case .calendar: made = CalendarSource()
+        case .calendar: made = CalendarSource(google: UISnapshots.directory == nil ? .shared : nil)
         case .reminders: made = RemindersSource()
         case .contacts: made = ContactsSource(compose: Self.usesJevcastMail ? { [weak self] address in self?.composeMail?(address) } : nil)
         case .tabs: made = TabsSource()
         case .history: made = HistorySource()
         case .mail: made = MailSource(model: self)
-        case .dictation: made = DictationEngines.isSupported ? DictationSource() : nil
+        case .dictation: made = DictationEngines.isSupported ? DictationSource(clipboard: clipboard, pasteTarget: { [weak self] in self?.clipboardPasteTarget?() }) : nil
         case .tailnet: made = TailnetSource(preferences: preferences)
         }
         sources[kind] = made

@@ -39,6 +39,14 @@ final class AutomationCenter: ObservableObject {
             }
         }
         var isRunning: Bool { if case .running = self { return true } else { return false } }
+        /// Why a run that was just queued does not start yet, or nil when it does.
+        var queuedNote: String? {
+            switch self {
+            case .running: return nil
+            case .finishing: return "Queued. It starts when the current runs finish."
+            default: return "Queued. It starts when the background runner is on (Settings › Automations)."
+            }
+        }
     }
 
     /// Detected CLI, with its version when it could be read.
@@ -286,9 +294,7 @@ final class AutomationCenter: ObservableObject {
     @discardableResult func runNow(_ id: String, test: Bool = false) -> Bool {
         if let a = automation(id), let problem = runProblem(a) { message = problem; return false }
         guard submit(.runNow(automationID: id, test: test)) else { return false }
-        if !runnerStatus.isRunning, !isolated {
-            message = "Queued. It starts when the background runner is on (Settings › Automations)."
-        }
+        if let note = runnerStatus.queuedNote, !isolated { message = note }
         return true
     }
     func cancel(_ run: RunRecord) { submit(.cancel(automationID: run.automationID, runID: run.id)) }

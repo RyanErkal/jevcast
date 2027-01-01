@@ -55,7 +55,7 @@ final class AutomationsSource: ThingSource {
                                        detail: [run.state.title, run.summary].filter { !$0.isEmpty }.joined(separator: " · "),
                                        symbol: "exclamationmark.bubble", action: .thing(Thing(verbs: [open])), score: 3300 - Double(index)))
         }
-        if !center.runnerStatus.isRunning, !center.automations.isEmpty, text.isEmpty {
+        if !center.runnerStatus.isRunning, center.runnerStatus != .finishing, !center.automations.isEmpty, text.isEmpty {
             rows.append(LauncherResult(id: "automation-runner", title: "Background runner: " + center.runnerStatus.title,
                                        detail: "Scheduled automations run only while it is on",
                                        symbol: "bolt.slash", action: .thing(Thing(verbs: [Verb(title: "Open Automations Settings") {

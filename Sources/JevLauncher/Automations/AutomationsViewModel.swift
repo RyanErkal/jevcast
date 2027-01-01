@@ -179,8 +179,7 @@ final class AutomationsViewModel: ObservableObject {
     }
     func runNow(_ id: String, test: Bool = false) {
         guard let live, live.runNow(id, test: test) else { return }
-        banner = live.runnerStatus.isRunning ? (test ? "Test run queued." : "Run queued.")
-            : "Queued. Turn on the background runner in Settings › Automations to start it."
+        banner = live.runnerStatus.queuedNote ?? (test ? "Test run queued." : "Run queued.")
     }
     var runnableSelection: String? {
         if section == .all {

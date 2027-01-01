@@ -91,6 +91,8 @@ final class AutomationPresentationTests: XCTestCase {
         draining.draining = true
         XCTAssertEqual(AutomationCenter.runnerStatus(signed: true, service: .enabled, heartbeat: draining, enabledSince: nil, now: now, expected: expected),
                        .finishing, "An update hands over by itself; no one is told to restart the runner.")
+        XCTAssertEqual(AutomationCenter.RunnerStatus.finishing.queuedNote, "Queued. It starts when the current runs finish.")
+        XCTAssertNil(AutomationCenter.RunnerStatus.running(since: now).queuedNote)
     }
 }
 

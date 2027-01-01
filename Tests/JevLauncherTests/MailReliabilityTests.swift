@@ -92,15 +92,6 @@ final class MailReliabilityTests: XCTestCase {
         XCTAssertFalse(mail.sending)
     }
 
-    func testReadingPositionRejectsTheWrongAccount() throws {
-        let inbox = MailMailbox(rowID: 7, url: "imap://alpha/INBOX", unread: 0, total: 1)
-        let other = MailMailbox(rowID: 7, url: "imap://beta/INBOX", unread: 0, total: 1)
-        let position = try XCTUnwrap(MailReadingPosition(place: .mailbox(7), boxes: [7: inbox]))
-        XCTAssertEqual(position.place(in: [inbox]), .mailbox(7))
-        XCTAssertNil(position.place(in: [other]))
-        XCTAssertFalse(String(decoding: try JSONEncoder().encode(position), as: UTF8.self).contains("alpha"))
-    }
-
     func testAnswerScopeSeparatesVersionsAccountsAndOccurrences() throws {
         func invite(_ version: Int, _ date: String) throws -> CalendarInvite {
             try XCTUnwrap(CalendarInvite.parse("BEGIN:VEVENT\nUID:meeting\nSEQUENCE:\(version)\nDTSTART:20260103T100000Z\nRECURRENCE-ID:\(date)T100000Z\nEND:VEVENT"))

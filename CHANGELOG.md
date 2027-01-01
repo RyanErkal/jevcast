@@ -2,9 +2,9 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.28.2] - 2027-01-01
 
-- Mail opens at the top of the mailbox you left, on the newest message. Before, it went back to the message you left.
+- Mail always opens at the top of the Inbox, on the newest message. Before, it went back to the mailbox and message you left. An open draft stays on screen.
 
 ## [1.28.1] - 2026-12-24
 

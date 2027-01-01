@@ -45,7 +45,7 @@ final class MailReadTests: XCTestCase {
         XCTAssertEqual(model.selected?.read, true, "Acting on it, such as scrolling it, counts.")
     }
 
-    /// Mail opens again on the mailbox you left, at the newest message, which stays unread until you act on it.
+    /// Mail opens again on the Inbox, at the newest message, which stays unread until you act on it.
     @MainActor func testOpeningMailAgainStartsAtTheTopAndLeavesItUnread() async throws {
         let calls = Calls()
         let model = try makeModel(calls)
@@ -66,7 +66,7 @@ final class MailReadTests: XCTestCase {
         page.resume()
         try await Task.sleep(nanoseconds: 50_000_000)
         try await wait { !model.isLoading }
-        XCTAssertEqual(model.place, .allMail, "Mail opens on the mailbox you left")
+        XCTAssertEqual(model.place, .inbox, "Mail opens on the Inbox from any mailbox")
         XCTAssertEqual(model.selectedID, top, "Mail opens on the newest message")
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertTrue(calls.all.isEmpty, "Opening Mail never marks a message read")
@@ -137,18 +137,22 @@ final class MailReadTests: XCTestCase {
         try await wait { model.selectedID == last }
     }
 
-    @MainActor func testOpeningMailOnADraftClearsSeveralSelectedRows() async throws {
+    @MainActor func testOpeningMailOnADraftShowsTheInboxBehindIt() async throws {
         let model = try makeModel(Calls())
         model.refreshStatus()
         try await wait { model.selectedID != nil && !model.isLoading }
-        let second = try XCTUnwrap(model.messages.dropFirst().first?.rowID)
-        model.select(second, byUser: true)
+        let top = try XCTUnwrap(model.messages.first?.rowID)
+        model.place = .allMail
+        try await wait { model.selectedID != nil && !model.isLoading }
         model.selectConversationRows(Set(model.conversationGroups.prefix(3).map(\.latest.summary.rowID)))
-        let shown = model.selectedID
         model.compose(to: "ann@example.com")
-        MailPage(mail: model).resume()
+        let page = MailPage(mail: model)
+        page.resume()
         XCTAssertTrue(model.selectedMessageIDs.isEmpty)
-        XCTAssertEqual(model.selectedID, shown, "The draft's message stays")
+        XCTAssertEqual(model.place, .inbox)
+        XCTAssertTrue(page.composing, "The draft stays on screen")
+        try await wait { model.selectedID == top && !model.isLoading }
+        XCTAssertTrue(page.composing)
     }
 
     /// A message asked for just before Mail closed never opens, or counts as read, the next time.
@@ -166,7 +170,7 @@ final class MailReadTests: XCTestCase {
         XCTAssertFalse(model.selectionIsUsers)
     }
 
-    @MainActor func testAnOpenDraftKeepsItsMessageFromALaterPage() async throws {
+    @MainActor func testAMessageChosenOnALaterPageWhileMailOpensStays() async throws {
         try FileManager.default.removeItem(atPath: root)
         try MailFixture.build(root: root, layout: .init(gmailInbox: 260, allMailOnly: 0, sent: 0, trash: 0, exchangeInbox: 0, projects: 0, perFolder: 0))
         let model = try makeModel(Calls())
@@ -175,28 +179,12 @@ final class MailReadTests: XCTestCase {
         model.loadNextPage()
         try await wait { model.messages.count > 200 && !model.isLoading }
         let old = try XCTUnwrap(model.messages.last?.rowID)
-        model.select(old, byUser: true)
-        model.compose(to: "ann@example.com")
         let generation = model.generation
         model.refreshStatus()
         MailPage(mail: model).resume()
+        model.select(old, byUser: true)
         try await wait { model.generation != generation && !model.isLoading }
         XCTAssertEqual(model.selectedID, old)
-    }
-
-    /// A message opened from the launcher before the mailboxes load: its mailbox is remembered.
-    @MainActor func testAMessageOpenedFirstRemembersItsMailbox() async throws {
-        let suite = "mail-read-" + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let model = try makeModel(Calls(), defaults: defaults)
-        model.refreshStatus()
-        model.open(3)
-        try await wait { model.selectedID == 3 && !model.isLoading }
-        let data = try XCTUnwrap(defaults.data(forKey: MailReadingPosition.key(MailBackend.current)))
-        let saved = try JSONDecoder().decode(MailReadingPosition.self, from: data)
-        XCTAssertEqual(saved.place(in: model.mailboxes), model.place)
-        XCTAssertNotEqual(model.place, .inbox)
     }
 
     @MainActor func testTheModelsOwnSelectionsStayUnread() async throws {
@@ -327,14 +315,14 @@ final class MailReadTests: XCTestCase {
 
     // MARK: Helpers
 
-    @MainActor private func makeModel(_ calls: Calls, defaults: UserDefaults? = nil) throws -> MailModel {
+    @MainActor private func makeModel(_ calls: Calls) throws -> MailModel {
         try skipLiveMailModelOnCI()
         let fixtureRoot = root
         return MailModel(aiWriting: { _ in throw CancellationError() }, aiWritingAllowed: { false }, statusProvider: { .ready(root: fixtureRoot) },
                          setRead: { read, message, _, _ in
                              calls.add(read, message.rowID)
                              if calls.fails { throw LauncherError("Mail did not answer.") }
-                         }, draftStore: nil, mailDefaults: defaults)
+                         }, draftStore: nil, mailDefaults: nil)
     }
 
     private func write(_ sql: String) throws {

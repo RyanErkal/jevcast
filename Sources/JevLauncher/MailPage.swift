@@ -75,8 +75,8 @@ final class MailPage: ObservableObject, LauncherPage {
     var composing: Bool { tool == nil && accountDetailsID == nil && mail?.draft != nil && mail?.composeWindow == nil && !draftHidden }
     var openTitle: String { mail?.place != .outbox && mail?.selected != nil ? "Read" : "" }
 
-    /// Mail opens on the mailbox you left, at the top: the newest message. An open draft stays on
-    /// screen with its message. A message picked in the search, or a mail link, moves there after
+    /// Mail always opens on the Inbox, at the top: the newest message. An open draft stays on
+    /// screen. A message picked in the search, or a mail link, moves there after
     /// this. The message on screen stays unread until you act on it.
     func opened() {
         guard let mail else { return }
@@ -89,7 +89,7 @@ final class MailPage: ObservableObject, LauncherPage {
         guard let mail else { return }
         mail.treatSelectionAsAutomatic()
         mail.clearSelection()
-        if !composing { mail.openAtTop() }
+        mail.openAtTop()
         expanded = MailReading.split == .messageOnly
         // The preview is always on screen, so a message you move to counts as read after a moment.
         mail.windowIsKey = true

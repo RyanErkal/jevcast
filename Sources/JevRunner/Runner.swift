@@ -19,6 +19,9 @@ final class Runner: @unchecked Sendable {
     /// The optional keep-awake-on-power assertion, separate from `activity`, which covers active runs.
     private let keepAwake = KeepAwake()
     private var shuttingDown = false
+    /// Set once an update replaced the app. Runs in progress finish, nothing new starts here, and queued
+    /// runs and answers wait for the new app's runner.
+    private var draining = false
     private var ticks = 0
     /// Shared locks held by programs earlier runs left that could not be confirmed stopped. Recomputed each tick,
     /// so such a program blocks every automation that shares its lock (the same workspace), not only its own.
@@ -50,9 +53,11 @@ final class Runner: @unchecked Sendable {
         let settings = store.loadSettings()
         // Read once per tick; an edit made during the tick applies on the next one.
         let automations = store.loadAutomations().automations
-        // After an update, launchd starts the new app's runner once this one exits. Runs in progress finish first.
-        if active.isEmpty, pending.isEmpty, RunnerIdentity.appWasReplaced() {
-            log("The app was updated. Exiting so its new runner starts.")
+        if !draining, RunnerIdentity.appWasReplaced() {
+            draining = true
+            log("The app was updated. This runner exits after its current runs, and launchd starts the new one.")
+        }
+        if draining, active.isEmpty {
             shutdown { exit(0) }
             return
         }
@@ -118,6 +123,7 @@ final class Runner: @unchecked Sendable {
     private func resume(_ automationID: String, _ runID: String, expect: RunState, followUp: RunFollowUp, _ settings: AutomationSettings) -> Bool {
         guard let automation = store.automation(id: automationID), var run = store.run(automationID: automationID, runID: runID),
               run.state == expect else { return true }
+        guard !draining else { return false }
         refreshLeftoverLocks()
         guard !active.values.contains(where: { $0.automationID == automationID }),
               active.count < max(1, settings.maxConcurrentRuns), !lockTaken(automation.policy.sharedLock) else { return false }
@@ -160,7 +166,7 @@ final class Runner: @unchecked Sendable {
     }
 
     private func startQueued(_ settings: AutomationSettings) {
-        guard !shuttingDown else { return }
+        guard !shuttingDown, !draining else { return }
         // A run that just ended may have left a program; its lock must hold before anything queued starts.
         refreshLeftoverLocks()
         var waiting: [(String, String)] = []

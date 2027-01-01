@@ -7,6 +7,7 @@ enum UpdateInstallError: Error, LocalizedError, Equatable {
     case notSignedByJevcast
     case wrongVersion(String)
     case notWritable(String)
+    case appChanged(String)
     case replaceFailed(String)
 
     var errorDescription: String? {
@@ -16,6 +17,7 @@ enum UpdateInstallError: Error, LocalizedError, Equatable {
         case .notSignedByJevcast: return "The download is damaged or not signed by Jevcast's developer, so it was not installed."
         case .wrongVersion(let found): return "The release contains version \(found), so it was not installed."
         case .notWritable(let folder): return "\(AppIdentity.name) cannot change the app in \(folder)."
+        case .appChanged(let folder): return "The app in \(folder) changed while the update waited, so it was left as it is."
         case .replaceFailed(let reason): return "macOS did not let \(AppIdentity.name) replace itself: \(reason)."
         }
     }
@@ -29,7 +31,8 @@ struct UpdateInstaller: Sendable {
     /// Returns the checked new app, on the same volume as the running one.
     var prepare: @Sendable (AppRelease) async throws -> URL
     var quit: @MainActor @Sendable () -> Void
-    var replace: @Sendable (URL) throws -> Void
+    /// Checks the waiting app again, then puts it in place.
+    var replace: @Sendable (URL, AppRelease) throws -> Void
     var reopen: @Sendable () -> Void
     var report: @MainActor @Sendable (String, String) -> Void
 
@@ -43,7 +46,7 @@ struct UpdateInstaller: Sendable {
             // From the run loop, not the main queue: quitting waits for main-queue work such as saving mail.
             RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { NSApp.terminate(nil) } }
         },
-        replace: { try replace(Bundle.main.bundleURL, with: $0) },
+        replace: { try replace(Bundle.main.bundleURL, running: AppIdentity.version, with: $0, version: $1.version) },
         reopen: { reopen(Bundle.main.bundleURL) },
         report: { title, text in
             NSApp.activate()
@@ -74,8 +77,7 @@ struct UpdateInstaller: Sendable {
             _ = try await CommandRunner.capture(["/usr/bin/ditto", "-x", "-k", download.path, folder.path], timeout: 120)
             let staged = folder.appendingPathComponent(AppIdentity.name + ".app")
             try check(staged)
-            let found = version(of: staged) ?? "unknown"
-            guard found == release.version else { throw UpdateInstallError.wrongVersion(found) }
+            try checkVersion(of: staged, is: release.version)
             return staged
         } catch {
             try? files.removeItem(at: folder)
@@ -94,14 +96,25 @@ struct UpdateInstaller: Sendable {
               SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess else { throw UpdateInstallError.notSignedByJevcast }
     }
 
+    private static func checkVersion(of app: URL, is expected: String) throws {
+        let found = version(of: app) ?? "unknown"
+        guard found == expected else { throw UpdateInstallError.wrongVersion(found) }
+    }
+
     /// Read from disk: `Bundle` can return an earlier app's cached values for the same path.
     private static func version(of app: URL) -> String? {
         NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))?["CFBundleShortVersionString"] as? String
     }
 
     /// Swaps the two apps in one step, so there is always a whole app at `app`. The old one goes to the Trash.
-    static func replace(_ app: URL, with staged: URL,
+    /// After a cancelled quit the update can wait for days, so it is checked again, and an app someone
+    /// installed by hand in the meantime is left alone.
+    static func replace(_ app: URL, running: String, with staged: URL, version expected: String,
+                        check: (URL) throws -> Void = { try UpdateInstaller.check($0) },
                         discard: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }) throws {
+        guard version(of: app) == running else { throw UpdateInstallError.appChanged(app.deletingLastPathComponent().path) }
+        try check(staged)
+        try checkVersion(of: staged, is: expected)
         guard renamex_np(staged.path, app.path, UInt32(RENAME_SWAP)) == 0 else {
             throw UpdateInstallError.replaceFailed(String(cString: strerror(errno)))
         }

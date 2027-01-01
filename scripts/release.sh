@@ -62,6 +62,10 @@ fi
 if [ "$UNSIGNED" = 0 ]; then
   [ -z "$(git status --porcelain)" ] || fail "The working tree has uncommitted changes. Commit them so the release matches a commit."
   grep -q "^## \[$VERSION\]" CHANGELOG.md || fail "CHANGELOG.md has no \"## [$VERSION]\" section."
+  # A tag left by an earlier try must name the source this build comes from.
+  if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+    [ "$(git rev-parse "$TAG^{commit}")" = "$(git rev-parse HEAD)" ] || fail "Tag $TAG already exists on another commit. Check out that commit, or raise the version."
+  fi
 fi
 
 if [ "$SKIP_TESTS" = 0 ]; then step "Tests"; swift test 2>&1 | tail -3; fi

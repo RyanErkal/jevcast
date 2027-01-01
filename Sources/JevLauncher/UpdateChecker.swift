@@ -21,7 +21,7 @@ final class UpdateChecker: ObservableObject {
     private var scheduler: NSBackgroundActivityScheduler?
     /// Whether this copy can replace itself. Checked off the main thread, once an update is found.
     private var canInstall = false
-    private var staged: URL?
+    private var staged: (app: URL, release: AppRelease)?
     private var reopens = false
 
     init(preferences: Preferences, service: UpdateService = UpdateService(), installer: UpdateInstaller = .live,
@@ -56,6 +56,8 @@ final class UpdateChecker: ObservableObject {
     func update() {
         switch state {
         case .available(let release) where installs(release):
+            // Set here, so a second click cannot start a second download.
+            state = .installing(release)
             Task { await install(release) }
         case .available(let release): Frontmost.open(release.page)
         case .ready: restart()
@@ -63,10 +65,9 @@ final class UpdateChecker: ObservableObject {
         }
     }
 
-    func install(_ release: AppRelease) async {
-        state = .installing(release)
+    private func install(_ release: AppRelease) async {
         do {
-            staged = try await installer.prepare(release)
+            staged = (try await installer.prepare(release), release)
             state = .ready(release)
             restart()
         } catch {
@@ -87,7 +88,7 @@ final class UpdateChecker: ObservableObject {
     func finishQuit() {
         guard let staged else { return }
         self.staged = nil
-        do { try installer.replace(staged) } catch { preferences.updateFailure = error.localizedDescription }
+        do { try installer.replace(staged.app, staged.release) } catch { preferences.updateFailure = error.localizedDescription }
         if reopens { installer.reopen() }
     }
 
@@ -126,6 +127,7 @@ final class UpdateChecker: ObservableObject {
         if let running { await running.value; return }
         // A download or a waiting update is not replaced by a new check.
         if staged != nil || isInstalling { return }
+        state = .checking
         let task = Task { await performCheck() }
         running = task
         await task.value
@@ -133,7 +135,6 @@ final class UpdateChecker: ObservableObject {
     }
     private var running: Task<Void, Never>?
     private func performCheck() async {
-        state = .checking
         do {
             let release = try await service.newerRelease(than: currentVersion)
             if release?.archive != nil { canInstall = await Task.detached { [installer] in installer.isSupported() }.value }

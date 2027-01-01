@@ -26,6 +26,9 @@ public. Without it, Update opens the release page. With a Developer ID
 certificate, run `scripts/release.sh --draft-release` instead; it also makes
 the notarized DMG.
 
+Version 1.28.1 and earlier cannot update themselves. Install 1.29.0 by hand
+once.
+
 The website and README must keep the source install prompt current. Keep
 release notes accurate about the artifacts that are available.
 
@@ -58,7 +61,7 @@ Unit tests cannot prove these. Do them on a Mac with a real keyboard, and record
 - [ ] With a TypeSafe or OpenRouter key, a loose request such as "make this window bigger" selects a window action.
 - [ ] `maps` shows the Maps app above Search Maps. `gh` shows Search GitHub first.
 - [ ] **Check for Updates…** reports the right result.
-- [ ] With an older signed version installed, **Update to … and Restart** in the menu bar and in Settings › General installs the release and reopens Jevcast. The version is new, Accessibility and Microphone still work, and the old app is in the Trash.
+- [ ] With an older signed version that has the updater (1.29.0 or later) installed, **Update to … and Restart** in the menu bar and in Settings › General installs the release and reopens Jevcast. The version is new, Accessibility and Microphone still work, and the old app is in the Trash.
 - [ ] The same click with an unfinished event open in Calendar does not quit. The menu then shows **Restart to Update**.
 - [ ] `port <n>` lists a real local server with CPU and memory. Picking it and pressing ⌫ twice stops it, and the launcher stays open.
 - [ ] A built-in command, such as Toggle Dark Mode, runs. Empty Trash asks for a second Return.

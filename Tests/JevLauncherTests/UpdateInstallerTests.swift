@@ -42,10 +42,25 @@ final class UpdateInstallerTests: XCTestCase {
         XCTAssertEqual(version(app), "1.0.0", "Nothing changes before the app quits.")
 
         var old: String?
-        try UpdateInstaller.replace(app, with: staged) { old = self.version($0) }
+        try UpdateInstaller.replace(app, running: "1.0.0", with: staged, version: "2.0.0", check: { _ in }) { old = self.version($0) }
         XCTAssertEqual(version(app), "2.0.0")
         XCTAssertEqual(old, "1.0.0")
         try? FileManager.default.removeItem(at: staged.deletingLastPathComponent())
+    }
+
+    func testAWaitingUpdateIsCheckedAgainBeforeTheSwap() throws {
+        let app = try makeApp("installed", version: "1.0.0")
+        let staged = try makeApp("staged", version: "2.0.0")
+        func swap(running: String, version: String, check: (URL) throws -> Void = { _ in }) throws {
+            try UpdateInstaller.replace(app, running: running, with: staged, version: version, check: check, discard: { _ in })
+        }
+        XCTAssertThrowsError(try UpdateInstaller.replace(app, running: "1.0.0", with: staged, version: "2.0.0", discard: { _ in }), "Not signed any more.")
+        XCTAssertThrowsError(try swap(running: "1.0.0", version: "2.1.0"))
+        XCTAssertThrowsError(try swap(running: "0.9.0", version: "2.0.0"), "Someone installed another version by hand.") {
+            XCTAssertEqual($0 as? UpdateInstallError, .appChanged(app.deletingLastPathComponent().path))
+        }
+        XCTAssertEqual(version(app), "1.0.0")
+        XCTAssertEqual(version(staged), "2.0.0")
     }
 
     func testRefusesAnAppWithoutTheReleaseSignature() async throws {
@@ -76,7 +91,10 @@ final class UpdateInstallerTests: XCTestCase {
         XCTAssertEqual(checker.actionTitle, "Update to 2.0.0 and Restart")
         guard let release = checker.available else { return XCTFail("No update found") }
 
-        await checker.install(release)
+        checker.update()
+        checker.update()
+        XCTAssertTrue(checker.isInstalling)
+        await settle(checker)
         XCTAssertEqual(log.entries, ["prepare 2.0.0", "quit"])
         checker.quitCancelled()
         XCTAssertEqual(checker.actionTitle, "Restart to Update to 2.0.0")
@@ -91,7 +109,8 @@ final class UpdateInstallerTests: XCTestCase {
         let log = Log()
         let checker = try makeChecker(log, supported: true)
         await checker.check()
-        await checker.install(try XCTUnwrap(checker.available))
+        checker.update()
+        await settle(checker)
         checker.finishQuit()
         XCTAssertEqual(log.entries, ["prepare 2.0.0", "quit", "replace", "reopen"])
 
@@ -99,7 +118,8 @@ final class UpdateInstallerTests: XCTestCase {
         let broken = try makeChecker(failing, supported: true, failure: .notSignedByJevcast)
         await broken.check()
         let release = try XCTUnwrap(broken.available)
-        await broken.install(release)
+        broken.update()
+        await settle(broken)
         XCTAssertEqual(broken.state, .available(release))
         XCTAssertEqual(failing.entries, ["prepare 2.0.0", "report"])
         broken.finishQuit()
@@ -160,10 +180,16 @@ final class UpdateInstallerTests: XCTestCase {
                 if let failure { throw failure }
                 return URL(fileURLWithPath: "/nonexistent/Jevcast.app")
             },
-            quit: { log.add("quit") }, replace: { _ in log.add("replace") }, reopen: { log.add("reopen") },
+            quit: { log.add("quit") }, replace: { _, _ in log.add("replace") }, reopen: { log.add("reopen") },
             report: { _, _ in log.add("report") })
         return UpdateChecker(preferences: Preferences(defaults: defaults), service: UpdateService(session: session, endpoint: endpoint),
                              installer: installer, currentVersion: "1.0.0")
+    }
+
+    /// Waits for a clicked update to finish its download.
+    @MainActor private func settle(_ checker: UpdateChecker) async {
+        for _ in 0..<500 where checker.isInstalling { try? await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertFalse(checker.isInstalling)
     }
 
     private func assertThrows(_ expected: UpdateInstallError, _ body: () async throws -> Void, line: UInt = #line) async {

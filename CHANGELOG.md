@@ -5,7 +5,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ## [1.29.0] - 2027-01-01
 
 - Jevcast updates itself. When a new version is on GitHub, click Update in the menu-bar menu or in Settings › General: Jevcast downloads it, checks that it is signed by the same developer, and reopens as the new version. Permissions and settings stay, and the old version goes to the Trash. Copies you built yourself still open the release page.
-- The automation runner restarts itself after an update, once its current runs finish.
+- The automation runner restarts itself after an update, once its current runs finish. Queued runs carry over.
 
 ## [1.28.1] - 2026-12-24
 

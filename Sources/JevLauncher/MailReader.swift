@@ -50,6 +50,8 @@ struct MailReader: View {
                             .id(conversation.id)
                     } else { body(message) }
                 }
+                // Mail opens on the start of the message, also when it showed this one before.
+                .id(model.topRequest)
                 // Scrolling or clicking in the message counts as using it, as Space does.
                 .background { MailReaderActivity { model.noteUserAction() } }
             }

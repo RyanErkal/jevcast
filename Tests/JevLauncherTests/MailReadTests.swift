@@ -45,14 +45,15 @@ final class MailReadTests: XCTestCase {
         XCTAssertEqual(model.selected?.read, true, "Acting on it, such as scrolling it, counts.")
     }
 
-    /// Mail opens again where you left it, and the message you left stays unread until you act on it.
-    @MainActor func testOpeningMailAgainKeepsThePlaceAndTheMessageUnread() async throws {
+    /// Mail opens again on the mailbox you left, at the newest message, which stays unread until you act on it.
+    @MainActor func testOpeningMailAgainStartsAtTheTopAndLeavesItUnread() async throws {
         let calls = Calls()
         let model = try makeModel(calls)
         model.refreshStatus()
         try await wait { model.selectedID != nil && !model.isLoading }
         model.place = .allMail
         try await wait { model.selectedID != nil && !model.isLoading }
+        let top = try XCTUnwrap(model.messages.first?.rowID)
         let second = try XCTUnwrap(model.messages.dropFirst().first?.rowID)
         UserDefaults.standard.set(MailReading.MarkRead.threeSeconds.rawValue, forKey: MailReading.markReadKey)
         model.windowIsKey = true
@@ -66,12 +67,39 @@ final class MailReadTests: XCTestCase {
         try await Task.sleep(nanoseconds: 50_000_000)
         try await wait { !model.isLoading }
         XCTAssertEqual(model.place, .allMail, "Mail opens on the mailbox you left")
-        XCTAssertEqual(model.selectedID, second, "Mail opens on the message you left")
+        XCTAssertEqual(model.selectedID, top, "Mail opens on the newest message")
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertTrue(calls.all.isEmpty, "Opening Mail never marks a message read")
         model.moveSelection(1)
         model.moveSelection(-1)
-        try await wait { calls.contains(true, second) }
+        try await wait { calls.contains(true, top) }
+    }
+
+    /// The list on hand can be older than the index: the first list that loads has the last word.
+    @MainActor func testOpeningMailMovesOnToMailThatArrivedWhileItWasClosed() async throws {
+        let model = try makeModel(Calls())
+        model.refreshStatus()
+        try await wait { model.selectedID != nil && !model.isLoading }
+        let top = try XCTUnwrap(model.messages.first?.rowID)
+        let last = try XCTUnwrap(model.messages.last?.rowID)
+        try write("UPDATE messages SET date_received = (SELECT MAX(date_received) + 60 FROM messages) WHERE ROWID = \(last)")
+        model.refreshStatus()
+        MailPage(mail: model).resume()
+        XCTAssertEqual(model.selectedID, top, "The list on hand shows at once")
+        try await wait { model.selectedID == last }
+    }
+
+    @MainActor func testAMessageChosenWhileMailOpensStays() async throws {
+        let model = try makeModel(Calls())
+        model.refreshStatus()
+        try await wait { model.selectedID != nil && !model.isLoading }
+        let second = try XCTUnwrap(model.messages.dropFirst().first?.rowID)
+        let generation = model.generation
+        model.refreshStatus()
+        MailPage(mail: model).resume()
+        model.select(second, byUser: true)
+        try await wait { model.generation != generation && !model.isLoading }
+        XCTAssertEqual(model.selectedID, second)
     }
 
     @MainActor func testTheModelsOwnSelectionsStayUnread() async throws {

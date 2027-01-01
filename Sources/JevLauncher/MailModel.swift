@@ -53,7 +53,6 @@ final class MailModel: ObservableObject {
     @Published var place: Place = .inbox {
         didSet {
             guard oldValue != place else { return }
-            restoredMessage = nil
             selectedID = nil
             rememberPosition()
             reload()
@@ -140,7 +139,6 @@ final class MailModel: ObservableObject {
         didSet {
             guard oldValue != selectedID else { return }
             keptUnread = nil
-            if selectedID != nil { rememberPosition() }
             loadSelected()
             armRead()
         }
@@ -186,8 +184,12 @@ final class MailModel: ObservableObject {
     /// A message to select once the list that holds it loads, such as one picked in the launcher.
     var pending: MailSummary?
     private var pendingOpen: Int64?
-    private var restoredMessage: MailSummary?
     private var triedRestoration = false
+    /// Counts the times Mail opened at the top. At each change the list scrolls to its first row,
+    /// and the reader starts over.
+    @Published private(set) var topRequest = 0
+    /// Mail just opened: the first list that loads moves on to a newer message, if there is one.
+    private var opensAtTop = false
     var invitationWork: Task<Void, Never>?
     private var openWork: Task<Void, Never>?
     @Published private(set) var detail: MIMEMessage? {
@@ -550,7 +552,7 @@ final class MailModel: ObservableObject {
         statusWork = Task { @MainActor [weak self] in
             let (status, restored) = await Task.detached(priority: .userInitiated) {
                 let status = provider()
-                if case .ready(let root) = status { return (status, position?.read(root: root)) }
+                if case .ready(let root) = status { return (status, position?.readPlace(root: root)) }
                 return (status, nil)
             }.value
             guard !Task.isCancelled, let self else { return }
@@ -565,8 +567,7 @@ final class MailModel: ObservableObject {
                 self.triedRestoration = true
                 if self.root == nil, self.place == .inbox, self.search.isEmpty, self.filter.isEmpty,
                    self.pendingOpen == nil, self.invitationWork == nil, let restored {
-                    self.place = restored.0
-                    self.restoredMessage = restored.1
+                    self.place = restored
                 }
             }
             self.status = status
@@ -677,15 +678,8 @@ final class MailModel: ObservableObject {
                Self.isNewer(kept, than: last) == false, page.hasMore {
                 merged.append(kept)
             }
-            let restored = self.restoredMessage
-            self.restoredMessage = nil
-            if let restored, search.isEmpty, self.pending == nil, !merged.contains(where: { $0.rowID == restored.rowID }) {
-                merged.append(restored)
-            }
             self.install(Self.merge(merged, self.serverSearchRows, query: Self.query(place, search, boxes)))
-            if let restored, self.pending == nil, self.messages.contains(where: { $0 == restored }) {
-                self.select(restored.rowID, byUser: false)
-            }
+            self.finishOpeningAtTop()
             self.updateServerHistory()
             // Native FTS includes bodies in the page. Apple Mail's body matches follow separately.
             if !search.isEmpty { self.searchBodies(budget: 0.15) }
@@ -982,8 +976,30 @@ final class MailModel: ObservableObject {
         armRead()
     }
 
+    /// Mail opens at the top: the newest message, with the list and the message scrolled to their
+    /// start. The list on hand shows at once; the one that loads next may hold newer mail.
+    func openAtTop() {
+        opensAtTop = true
+        clearSelection()
+        selectTop()
+    }
+
+    /// The first list after opening is in. A message you chose meanwhile, or asked to open, stays.
+    func finishOpeningAtTop() {
+        guard opensAtTop else { return }
+        opensAtTop = false
+        guard !selectionIsUsers, pending == nil, selectedID != conversationGroups.first?.latest.summary.rowID else { return }
+        selectTop()
+    }
+
+    private func selectTop() {
+        guard let first = conversationGroups.first?.latest.summary.rowID else { return }
+        select(first, byUser: false)
+        topRequest += 1
+    }
+
     /// The message on screen stays as it is, but counts as the model's own choice again, such as
-    /// when Mail opens on the message you left. It stays unread until you act on it.
+    /// when Mail opens. It stays unread until you act on it.
     func treatSelectionAsAutomatic() {
         selectionIsUsers = false
         readTimer?.cancel(); readTimer = nil

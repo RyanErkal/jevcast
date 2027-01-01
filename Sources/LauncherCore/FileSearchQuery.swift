@@ -81,8 +81,8 @@ public struct FileSearchQuery: Equatable, Sendable {
         scopePath = parsed.scopePath
         explicitPath = parsed.explicitPath
         isExplicitFileSearch = parsed.explicitIntent
-        namesFiles = parsed.namesFiles || parsed.hasLocalFilter
-        hasLocalFilter = parsed.hasLocalFilter
+        hasLocalFilter = parsed.hasLocalFilter || explicitPath != nil
+        namesFiles = parsed.namesFiles || hasLocalFilter
         isValid = parsed.error == nil
         validationError = parsed.error
         filterSummary = Self.makeSummary(
@@ -205,7 +205,6 @@ public struct FileSearchQuery: Equatable, Sendable {
         if isPath(trimmedText) {
             parts.explicitPath = trimmedText
             parts.explicitIntent = true
-            parts.hasLocalFilter = true
             return parts
         }
         let tokens = tokenize(text)
@@ -403,8 +402,6 @@ public struct FileSearchQuery: Equatable, Sendable {
                     parts.nameWords.append(raw)
                 }
                 parts.explicitIntent = true
-                parts.namesFiles = true
-                if isHomePath(raw) { parts.hasLocalFilter = true }
                 index += 1
                 continue
             }
@@ -497,12 +494,6 @@ public struct FileSearchQuery: Equatable, Sendable {
     private static func isPath(_ value: String) -> Bool {
         // A lone "/" is division in "100 / 4", not the root folder.
         (value.hasPrefix("/") && value.count > 1) || value.hasPrefix("~/") || value.lowercased().hasPrefix("file://")
-    }
-
-    /// A path that can only be on this Mac. "/api/users" can also be search text for a website.
-    private static func isHomePath(_ value: String) -> Bool {
-        let value = value.lowercased()
-        return ["~/", "file://", "/users/", "/volumes/"].contains(where: value.hasPrefix)
     }
 
     private static func isScopeValue(_ value: String) -> Bool {

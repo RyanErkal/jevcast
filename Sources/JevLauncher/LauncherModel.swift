@@ -404,7 +404,7 @@ final class LauncherModel: ObservableObject {
         query = text; message = nil; manualSelection = false; fileResults = []; promotedID = nil; semanticResult = nil
         pendingConfirmID = nil; portQuery = PortQuery.parse(text); listeners = []; portDetails = [:]; stoppedNotice = nil; jevPick = nil; jevWindowTarget = nil
         let previousKind = sourceQuery?.kind
-        if Self.prefix(for: text) != nil { portQuery = nil }
+        if isFileSearch || Self.prefix(for: text) != nil { portQuery = nil }
         sourceQuery = isFileSearch || portQuery != nil || Self.prefix(for: text) != nil ? nil : SourceQuery.parse(text)
         if sourceQuery.map({ source($0.kind) == nil }) ?? false { sourceQuery = nil }
         // The same source keeps its rows on screen, not runnable, until the new filter loads.
@@ -417,12 +417,18 @@ final class LauncherModel: ObservableObject {
         if isFileSearch { fileStatus = parsedFileQuery.validationError ?? "Searching files…" }
         rebuild()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Clipboard filters and keyword searches with text stay local and skip file search.
-        guard !trimmed.isEmpty, !isClipboardSearch, Self.prefix(for: trimmed) == nil, Quicklink.match(trimmed, in: preferences.quicklinks)?.query.isEmpty ?? true else { return }
+        guard !trimmed.isEmpty, !isClipboardSearch, Self.prefix(for: trimmed) == nil else { return }
+        let keyword = Quicklink.match(trimmed, in: preferences.quicklinks)?.query
+        if isFileSearch {
+            let terms = keyword ?? siteSearchText(trimmed) ?? trimmed
+            searchFiles(terms.isEmpty ? trimmed : terms, revision: current)
+            return
+        }
+        guard keyword?.isEmpty ?? true else { return }
         if let portQuery { loadPorts(portQuery, revision: current, promoteFirst: false) }
         if sourceQuery != nil { loadSource(revision: current, delay: 120_000_000) }
-        if portQuery == nil && (isFileSearch || (sourceQuery == nil && !hasClearLocalAnswer && usesMixedResults(minimumLength: 3))) {
-            if !isFileSearch && !preferences.fileFolders.isEmpty { isAwaitingFiles = true }
+        if portQuery == nil && sourceQuery == nil && !hasClearLocalAnswer && usesMixedResults(minimumLength: 3) {
+            if !preferences.fileFolders.isEmpty { isAwaitingFiles = true }
             searchFiles(trimmed, revision: current)
         }
         if awaitsLocalResults { selectAutomatically() }

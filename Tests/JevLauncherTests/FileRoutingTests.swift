@@ -132,7 +132,7 @@ import XCTest
         let model = makeModel(); defer { model.end() }
         for (query, title) in [("gh list issues", "Search GitHub for list issues"), ("gh find files", "Search GitHub for find files"),
                                ("yt latest images", "Search YouTube for latest images"), ("search github for list views", "Search GitHub for list views"),
-                               ("gh /api/users", "Search GitHub for /api/users"), ("gh list desktop", "Search GitHub for list desktop")] {
+                               ("gh api/users", "Search GitHub for api/users"), ("gh list desktop", "Search GitHub for list desktop")] {
             model.updateQuery(query, typed: true)
             XCTAssertFalse(model.isFileSearch, query)
             XCTAssertEqual(model.selected?.title, title, query)
@@ -185,6 +185,27 @@ import XCTest
         }
     }
 
+    func testSiteSearchesWithLocalPathsActuallySearchFiles() async throws {
+        let files = HeldFiles()
+        let model = makeModel(files: files); defer { model.end() }
+        for (query, terms) in [("gh /tmp/notes.md", "/tmp/notes.md"), (#"gh "/opt/Work Notes""#, #""/opt/Work Notes""#),
+                               ("gh /api/users", "/api/users"), ("yt report in /private/Work", "report in /private/Work"),
+                               (#"search GitHub for "/Other/Two  Spaces""#, #""/Other/Two  Spaces""#),
+                               ("look up /test/notes.md on github", "/test/notes.md")] {
+            files.completion = nil
+            model.updateQuery(query, typed: true)
+            XCTAssertTrue(model.isFileSearch, query)
+            XCTAssertTrue(model.results.isEmpty, query)
+            try await until { files.completion != nil }
+            XCTAssertEqual(files.lastQuery, terms, query)
+            files.onStatus?("No matching files")
+            files.completion?([])
+            XCTAssertFalse(model.isSearchingFiles, query)
+            XCTAssertTrue(model.results.isEmpty, query)
+            XCTAssertNil(model.selected, query)
+        }
+    }
+
     func testAListWordAfterASourceIsNotAFilter() {
         XCTAssertEqual(SourceQuery.parse("todo list"), SourceQuery(kind: .reminders, filter: ""))
         XCTAssertEqual(SourceQuery.parse("reminders shopping list")?.filter, "shopping list")
@@ -195,10 +216,12 @@ import XCTest
 @MainActor private final class HeldFiles: FileSearching {
     var onStatus: ((String) -> Void)?
     var searches = 0
+    var lastQuery: String?
     var completion: (([FileEntry]) -> Void)?
     func stop() {}
     func search(_ text: String, folders: [String], completion: @escaping ([FileEntry]) -> Void) {
         searches += 1
+        lastQuery = text
         self.completion = completion
     }
 }

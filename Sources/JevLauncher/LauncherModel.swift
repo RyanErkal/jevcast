@@ -104,7 +104,8 @@ final class LauncherModel: ObservableObject {
     @Published private(set) var targetName = "Active Window"
     @Published private(set) var fileStatus = ""
     private var parsedFileQuery = FileSearchQuery(text: "")
-    var isFileSearch: Bool { parsedFileQuery.isExplicitFileSearch }
+    private(set) var fileRoute: FileRoute = .other
+    var isFileSearch: Bool { fileRoute == .files }
     /// Filter text when the query asks for clipboard history.
     private var clipboardFilter: String? { isFileSearch ? nil : ClipboardHistory.filter(for: query) }
     var isClipboardSearch: Bool { clipboardFilter != nil }
@@ -341,7 +342,7 @@ final class LauncherModel: ObservableObject {
         windowCapture = targetApp.map { WindowManager.captureTarget(appPID: $0.processIdentifier) }
         windows.gap = preferences.gap
         visible = true; acceptsSpeech = true; manualSelection = false; isComposingSearch = false; query = ""; message = nil; voiceError = nil
-        parsedFileQuery = FileSearchQuery(text: ""); fileStatus = ""; isAwaitingFiles = false
+        parsedFileQuery = FileSearchQuery(text: ""); fileRoute = .other; fileStatus = ""; isAwaitingFiles = false
         previousFileResults = []; fileResults = []; promotedID = nil; semanticResult = nil; revision = UUID()
         portQuery = nil; listeners = []; portDetails = [:]; stoppedNotice = nil; isLoadingPorts = false; pendingConfirmID = nil
         sourceQuery = nil; sourceRows = []; sourceProblem = nil; sourceNote = nil; isLoadingSource = false
@@ -394,18 +395,21 @@ final class LauncherModel: ObservableObject {
         dismissAIWriting()
         let wasFileSearch = isFileSearch
         // "/cal" lists functions, not files under "/cal".
-        let fileQuery = FileSearchQuery(text: Self.prefix(for: text) == nil ? text : "")
-        parsedFileQuery = fileQuery.isExplicitFileSearch && namesCommand(text, over: fileQuery) ? FileSearchQuery(text: "") : fileQuery
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = Self.prefix(for: trimmed)
+        parsedFileQuery = FileSearchQuery(text: prefix == nil ? text : "")
+        fileRoute = fileRoute(for: trimmed, files: parsedFileQuery)
         fileStatus = ""
         if isAwaitingFiles { isAwaitingFiles = false }
         if isFileSearch && wasFileSearch && parsedFileQuery.isValid {
             if !fileResults.isEmpty { previousFileResults = fileResults }
         } else { previousFileResults = [] }
         query = text; message = nil; manualSelection = false; fileResults = []; promotedID = nil; semanticResult = nil
-        pendingConfirmID = nil; portQuery = PortQuery.parse(text); listeners = []; portDetails = [:]; stoppedNotice = nil; jevPick = nil; jevWindowTarget = nil
+        pendingConfirmID = nil; listeners = []; portDetails = [:]; stoppedNotice = nil; jevPick = nil; jevWindowTarget = nil
         let previousKind = sourceQuery?.kind
-        if isFileSearch || Self.prefix(for: text) != nil { portQuery = nil }
-        sourceQuery = isFileSearch || portQuery != nil || Self.prefix(for: text) != nil ? nil : SourceQuery.parse(text)
+        let acceptsSources = fileRoute == .other && prefix == nil && !isClipboardSearch
+        portQuery = acceptsSources ? PortQuery.parse(text) : nil
+        sourceQuery = acceptsSources && portQuery == nil ? SourceQuery.parse(text) : nil
         if sourceQuery.map({ source($0.kind) == nil }) ?? false { sourceQuery = nil }
         // The same source keeps its rows on screen, not runnable, until the new filter loads.
         sourceRows = sourceQuery?.kind == previousKind ? sourceRows.map { var row = $0; row.isCurrent = false; return row } : []
@@ -416,8 +420,7 @@ final class LauncherModel: ObservableObject {
         loadContextIfNeeded(text.trimmingCharacters(in: .whitespaces))
         if isFileSearch { fileStatus = parsedFileQuery.validationError ?? "Searching files…" }
         rebuild()
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isClipboardSearch, Self.prefix(for: trimmed) == nil else { return }
+        guard !trimmed.isEmpty, !isClipboardSearch, prefix == nil, fileRoute != .localCommand else { return }
         let keyword = Quicklink.match(trimmed, in: preferences.quicklinks)?.query
         if isFileSearch {
             let terms = keyword ?? siteSearchText(trimmed) ?? trimmed
@@ -474,6 +477,10 @@ final class LauncherModel: ObservableObject {
                                        configure: { page in if let chip { (page as? ClipboardPage)?.chip = chip } })
                 .map { row -> LauncherResult in var row = row; row.section = .clipboard; return row } : nil
             publish((view.map { [$0] } ?? []) + rows, start: start)
+            return
+        }
+        if fileRoute == .localCommand {
+            publish(preferences.customCommands.compactMap { Self.inputRow($0, query: q) }, start: start)
             return
         }
         if let rows = exclusiveRows(q) {

@@ -2,19 +2,26 @@ import LauncherCore
 
 /// Which typed requests are commands, although a word such as "list" or "find" also reads as a file search.
 extension LauncherModel {
-    /// True when `text` names a command, a site keyword, or a source. Called only for an explicit file
-    /// query. Words that name files, such as "pdf" or "in downloads", keep the search on this Mac.
-    func namesCommand(_ text: String, over files: FileSearchQuery) -> Bool {
-        let words = text.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+    enum FileRoute { case files, localCommand, other }
+
+    func fileRoute(for query: String, files: FileSearchQuery) -> FileRoute {
+        guard files.isExplicitFileSearch, ClipboardHistory.filter(for: query) == nil else { return .other }
+        if preferences.customCommands.contains(where: { $0.input(in: query) != nil }) {
+            return files.hasLocalFilter ? .localCommand : .other
+        }
+        return namesCommand(query, over: files) ? .other : .files
+    }
+
+    private func namesCommand(_ query: String, over files: FileSearchQuery) -> Bool {
+        let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         guard let first = words.first else { return false }
-        let query = text.trimmingCharacters(in: .whitespacesAndNewlines), phrase = words.joined(separator: " ")
+        let phrase = words.joined(separator: " ")
         if isCommandName(phrase) { return true }
         if ["remind", "add", "new", "create", "reminder:", "event:"].contains(first), CreateQuery.parse(query) != nil { return true }
         if files.hasLocalFilter { return false }
 
-        if isExclusiveCommand(query) || ClipboardHistory.filter(for: query) != nil { return true }
+        if isExclusiveCommand(query) { return true }
         if Quicklink.match(query, in: preferences.quicklinks) != nil || siteSearchText(phrase) != nil { return true }
-        if preferences.customCommands.contains(where: { $0.takesInput && phrase.hasPrefix($0.name.lowercased() + " ") }) { return true }
         let timer = TimerQuery.parse(query) != nil
         if timer && words.contains("timer") { return true }
 

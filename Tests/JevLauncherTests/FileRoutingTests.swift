@@ -10,13 +10,13 @@ import XCTest
         super.tearDown()
     }
 
-    private func makeModel(files: HeldFiles? = nil, folders: [String] = ["/test"]) -> LauncherModel {
+    private func makeModel(files: HeldFiles? = nil, folders: [String] = ["/test"], board: FakePasteboard? = nil) -> LauncherModel {
         let suite = "FileRoutingTests." + UUID().uuidString
         suites.append(suite)
         let preferences = Preferences(defaults: UserDefaults(suiteName: suite)!)
         preferences.voiceEnabled = false; preferences.jevEnabled = false; preferences.fileFolders = folders
         let model = LauncherModel(preferences: preferences, catalogue: AppCatalogue(loadCache: false), files: files ?? HeldFiles(),
-                                  keys: JevKeyCache(key: nil), clipboard: ClipboardHistory(pasteboard: FakePasteboard()))
+                                  keys: JevKeyCache(key: nil), clipboard: ClipboardHistory(pasteboard: board ?? FakePasteboard(), frontmost: { nil }))
         for kind in SourceQuery.Kind.allCases { model.sources[kind] = FakeSource() }
         model.begin()
         return model
@@ -169,6 +169,45 @@ import XCTest
         XCTAssertEqual(model.selected?.title, "List folders")
         model.updateQuery("open repo list", typed: true)
         XCTAssertEqual(model.selected?.title, "Open repo: list")
+    }
+
+    func testPathsGoOnlyToTheMatchingSavedCommand() {
+        let model = makeModel(); defer { model.end() }
+        let open = CustomCommand(name: "Open repo", command: "open {input}")
+        let github = CustomCommand(name: "gh", command: "open {input}")
+        model.preferences.customCommands = [open, github]
+        model.preferences.jevEnabled = true
+        for (prefix, command, path) in [("open repo", open, "/tmp/project"), ("OPEN REPO", open, "/opt/Work  Notes"),
+                                        ("gh", github, "~/Dev/Private"), ("gh", github, #"report in "/tmp/Private Projects""#)] {
+            model.updateQuery("\(prefix) \(path)", typed: true)
+            XCTAssertFalse(model.isFileSearch)
+            XCTAssertFalse(model.usesMixedResults())
+            XCTAssertNil(model.aiWork)
+            XCTAssertEqual(model.results.count, 1)
+            guard case .custom(let selected, let input) = model.selected?.action else { return XCTFail("Expected a saved command") }
+            XCTAssertEqual(selected, command)
+            XCTAssertEqual(input, path)
+        }
+        model.preferences.customCommands = []
+        model.rebuild()
+        XCTAssertTrue(model.results.isEmpty)
+        model.updateQuery("gh /tmp/project", typed: true)
+        XCTAssertTrue(model.isFileSearch)
+        model.updateQuery("gh issues", typed: true)
+        XCTAssertEqual(model.selected?.id, "quicklink:gh")
+    }
+
+    func testClipboardSearchFiltersByPath() async {
+        let board = FakePasteboard()
+        let model = makeModel(board: board); defer { model.end() }
+        board.copy("/tmp/project"); model.clipboard.poll(); await model.clipboard.settle()
+        board.copy("/tmp/other"); model.clipboard.poll(); await model.clipboard.settle()
+        for prefix in ["clip", "clips", "clipboard"] {
+            model.updateQuery("\(prefix) /tmp/project", typed: true)
+            XCTAssertTrue(model.isClipboardSearch)
+            XCTAssertFalse(model.isFileSearch)
+            XCTAssertEqual(model.results.map(\.title), ["/tmp/project"])
+        }
     }
 
     func testGenuineFileSearchesStayOnThisMac() {

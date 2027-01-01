@@ -27,7 +27,7 @@ extension LauncherModel {
 
     /// Only mixed results display apps. Menus and context need at least three characters.
     func usesMixedResults(minimumLength: Int = 1) -> Bool {
-        guard page == nil, !isComposingSearch, !isFileSearch, !isClipboardSearch else { return false }
+        guard page == nil, !isComposingSearch, fileRoute == .other, !isClipboardSearch else { return false }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return q.count >= minimumLength && exclusiveSearch(q) == nil
     }

@@ -22,6 +22,12 @@ struct CustomCommand: Codable, Identifiable, Equatable, Hashable {
     /// True when the command takes text typed after its name, such as "Open repo swift".
     var takesInput: Bool { command.contains(Self.inputPlaceholder) }
 
+    func input(in query: String) -> String? {
+        guard takesInput, query.lowercased().hasPrefix(name.lowercased() + " ") else { return nil }
+        let input = String(query.dropFirst(name.count + 1)).trimmingCharacters(in: .whitespaces)
+        return input.isEmpty ? nil : input
+    }
+
     init(id: String = UUID().uuidString, name: String, command: String, output: Output = .none) {
         self.id = id; self.name = name; self.command = command; self.output = output
     }

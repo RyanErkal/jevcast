@@ -67,6 +67,11 @@ final class Preferences: ObservableObject {
     @Published var checksForUpdates: Bool { didSet { defaults.set(checksForUpdates, forKey: "checksForUpdates") } }
     /// Set once the welcome window has been shown, so it opens by itself only on a new install.
     @Published var welcomeShown: Bool { didSet { defaults.set(welcomeShown, forKey: "welcomeShown") } }
+    /// Why the last update could not replace the app. Shown once at the next launch.
+    var updateFailure: String? {
+        get { defaults.string(forKey: "updateFailure") }
+        set { defaults.set(newValue, forKey: "updateFailure") }
+    }
     var lastUpdateCheck: Date? {
         get { defaults.object(forKey: "lastUpdateCheck") as? Date }
         set { defaults.set(newValue, forKey: "lastUpdateCheck") }

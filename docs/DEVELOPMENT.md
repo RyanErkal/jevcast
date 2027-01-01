@@ -29,7 +29,7 @@ The package has three targets.
   - `JevUsageLog.swift`, `SettingsUsage.swift`: token and cost counts for Settings › AI › Usage.
   - `MenuScanner.swift`, `Notifier.swift`, `UserItems.swift`: front-app menus, local notifications and timers, and the user's commands, workflows, and snippets. A timer's notification carries its label and end time, so the timer list comes back from the pending notifications after a relaunch.
   - `JevService.swift`: Jev selection through TypeSafe or OpenRouter, chosen by the key. Validates every reply before use.
-  - `UpdateService.swift`, `UpdateChecker.swift`: the daily GitHub release check.
+  - `UpdateService.swift`, `UpdateChecker.swift`, `UpdateInstaller.swift`: the daily GitHub release check, and the one-click download, signature check, and swap of the app at quit.
   - `Settings*.swift`, `WelcomeWindow.swift`, `StatusMenu.swift`, `AppMenus.swift`: windows and menus. Settings opens in a resizable window with a searchable sidebar (⌘F). Sections: General (permissions, network, and Clipboard in `SettingsClipboard.swift`), Keys (`SettingsKeys.swift`, `SettingsKeyReference.swift`), Search, Library (`SettingsCommands.swift`, export and import in `LibraryFile.swift`), Windows, Voice (`SettingsVoicePane.swift`: Voice input, Dictation), AI (`SettingsAI.swift`: Jev, Writing, Usage), Automations (`SettingsAutomations.swift`), Mail and Calendar.
   - `AppIdentity.swift`: name, bundle ID, and project links.
   - `Thing.swift`, `Sources.swift`: rows with their own verbs, and sources that load them for a query such as "scheduled tasks". `SourceQuery.swift` in LauncherCore reads the keywords.

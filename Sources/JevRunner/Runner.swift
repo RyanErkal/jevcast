@@ -50,6 +50,12 @@ final class Runner: @unchecked Sendable {
         let settings = store.loadSettings()
         // Read once per tick; an edit made during the tick applies on the next one.
         let automations = store.loadAutomations().automations
+        // After an update, launchd starts the new app's runner once this one exits. Runs in progress finish first.
+        if active.isEmpty, pending.isEmpty, RunnerIdentity.appWasReplaced() {
+            log("The app was updated. Exiting so its new runner starts.")
+            shutdown { exit(0) }
+            return
+        }
         beat()
         expireWaitingRuns(automations)
         refreshLeftoverLocks(automations)

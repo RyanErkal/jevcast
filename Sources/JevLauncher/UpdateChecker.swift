@@ -4,22 +4,99 @@ import AppKit
 /// a day and only while "Check for updates automatically" is on.
 @MainActor
 final class UpdateChecker: ObservableObject {
-    enum State: Equatable { case idle, checking, current, available(AppRelease), failed(String) }
+    enum State: Equatable {
+        case idle, checking, current, failed(String)
+        case available(AppRelease)
+        /// Downloading and checking the new app.
+        case installing(AppRelease)
+        /// The new app is checked and replaces this one at the next quit.
+        case ready(AppRelease)
+    }
     @Published private(set) var state: State = .idle
     static let interval: TimeInterval = 24 * 60 * 60
     private let service: UpdateService
     private let preferences: Preferences
     private let currentVersion: String
+    private let installer: UpdateInstaller
     private var scheduler: NSBackgroundActivityScheduler?
+    /// Whether this copy can replace itself. Checked off the main thread, once an update is found.
+    private var canInstall = false
+    private var staged: URL?
+    private var reopens = false
 
-    init(preferences: Preferences, service: UpdateService = UpdateService(), currentVersion: String = AppIdentity.version) {
-        self.preferences = preferences; self.service = service; self.currentVersion = currentVersion
+    init(preferences: Preferences, service: UpdateService = UpdateService(), installer: UpdateInstaller = .live,
+         currentVersion: String = AppIdentity.version) {
+        self.preferences = preferences; self.service = service; self.installer = installer; self.currentVersion = currentVersion
     }
 
-    var available: AppRelease? { if case .available(let release) = state { return release }; return nil }
+    /// The newer release, from the moment it is found until the app restarts into it.
+    var available: AppRelease? { Self.release(in: state) }
+    static func release(in state: State) -> AppRelease? {
+        switch state {
+        case .available(let release), .installing(let release), .ready(let release): return release
+        case .idle, .checking, .current, .failed: return nil
+        }
+    }
+
+    /// The button and menu title for `available`.
+    var actionTitle: String {
+        switch state {
+        case .available(let release) where installs(release): return "Update to \(release.version) and Restart"
+        case .available(let release): return "Open \(release.version) Release Page"
+        case .installing(let release): return "Downloading \(release.version)…"
+        case .ready(let release): return "Restart to Update to \(release.version)"
+        case .idle, .checking, .current, .failed: return ""
+        }
+    }
+    var isInstalling: Bool { if case .installing = state { return true }; return false }
+    private func installs(_ release: AppRelease) -> Bool { release.archive != nil && canInstall }
+
+    /// One click: downloads and checks the release, then quits, replaces the app, and opens it again.
+    /// Without a signed app to install, opens the release page.
+    func update() {
+        switch state {
+        case .available(let release) where installs(release):
+            Task { await install(release) }
+        case .available(let release): Frontmost.open(release.page)
+        case .ready: restart()
+        case .idle, .checking, .current, .failed, .installing: break
+        }
+    }
+
+    func install(_ release: AppRelease) async {
+        state = .installing(release)
+        do {
+            staged = try await installer.prepare(release)
+            state = .ready(release)
+            restart()
+        } catch {
+            state = .available(release)
+            installer.report("\(AppIdentity.name) \(release.version) was not installed", error.localizedDescription)
+        }
+    }
+
+    private func restart() {
+        reopens = true
+        installer.quit()
+    }
+
+    /// Mail or Calendar stopped the quit. The update waits for the next one.
+    func quitCancelled() { reopens = false }
+
+    /// Called as the app quits, when nothing can stop it any more.
+    func finishQuit() {
+        guard let staged else { return }
+        self.staged = nil
+        do { try installer.replace(staged) } catch { preferences.updateFailure = error.localizedDescription }
+        if reopens { installer.reopen() }
+    }
 
     /// Checks soon after launch when a day has passed, then lets the system pick an idle moment each day.
     func start() {
+        if let failure = preferences.updateFailure {
+            preferences.updateFailure = nil
+            installer.report("The update was not installed", failure)
+        }
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: 20_000_000_000)
             await self?.checkIfDue()
@@ -47,6 +124,8 @@ final class UpdateChecker: ObservableObject {
     /// A second call while a check runs waits for that check instead of starting another.
     func check() async {
         if let running { await running.value; return }
+        // A download or a waiting update is not replaced by a new check.
+        if staged != nil || isInstalling { return }
         let task = Task { await performCheck() }
         running = task
         await task.value
@@ -57,6 +136,7 @@ final class UpdateChecker: ObservableObject {
         state = .checking
         do {
             let release = try await service.newerRelease(than: currentVersion)
+            if release?.archive != nil { canInstall = await Task.detached { [installer] in installer.isSupported() }.value }
             state = release.map(State.available) ?? .current
             preferences.lastUpdateCheck = Date()
         } catch {
@@ -71,12 +151,12 @@ final class UpdateChecker: ObservableObject {
             NSApp.activate()
             let alert = NSAlert()
             switch state {
-            case .available(let release):
+            case .available(let release), .ready(let release):
                 alert.messageText = "\(AppIdentity.name) \(release.version) is available"
-                alert.informativeText = "You have version \(currentVersion). The download page opens in your browser."
-                alert.addButton(withTitle: "Open Download Page")
+                alert.informativeText = "You have version \(currentVersion)."
+                alert.addButton(withTitle: actionTitle)
                 alert.addButton(withTitle: "Later")
-                if alert.runModal() == .alertFirstButtonReturn { Frontmost.open(release.page) }
+                if alert.runModal() == .alertFirstButtonReturn { update() }
             case .current:
                 alert.messageText = "\(AppIdentity.name) is up to date"
                 alert.informativeText = "Version \(currentVersion) is the newest version."
@@ -86,7 +166,7 @@ final class UpdateChecker: ObservableObject {
                 alert.informativeText = message
                 alert.alertStyle = .warning
                 alert.runModal()
-            case .idle, .checking:
+            case .idle, .checking, .installing:
                 break
             }
         }

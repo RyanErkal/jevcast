@@ -20,6 +20,14 @@ enum RunnerIdentity {
 
     static var build: String? { Bundle.main.infoDictionary?["CFBundleVersion"] as? String }
 
+    /// True when an update put another build of the app where this runner started. Reads the file: `Bundle` keeps the old values.
+    static func appWasReplaced(app: URL? = containingApp, running: String? = build) -> Bool {
+        guard let app, let running,
+              let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
+              let installed = info["CFBundleVersion"] as? String else { return false }
+        return installed != running
+    }
+
     /// This runner's own file, symlinks resolved. The fetch worker's tool server is this file with `--fetch-tool`.
     static var executablePath: String? { Bundle.main.executableURL?.resolvingSymlinksInPath().path }
 

@@ -809,6 +809,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
         if UISnapshots.directory != nil { return .terminateNow }
         if let calendar = workspaces[.calendar], calendar.hasUnsavedChanges {
             calendar.explainPendingEdit()
+            updates.quitCancelled()
             return .terminateCancel
         }
         let mail = madeMailModel
@@ -829,6 +830,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
             sender.reply(toApplicationShouldTerminate: ready)
             if !ready {
                 quitting = false
+                updates.quitCancelled()
                 model.clipboard.resumeAfterCancelledQuit()
                 if let mail {
                     features.start(model: mail)
@@ -865,5 +867,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppC
         }
         terminal?.close()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        updates.finishQuit()
     }
 }

@@ -2,6 +2,11 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+- Jevcast updates itself. When a new version is on GitHub, click Update in the menu-bar menu or in Settings › General: Jevcast downloads it, checks that it is signed by the same developer, and reopens as the new version. Permissions and settings stay, and the old version goes to the Trash. Copies you built yourself still open the release page.
+- The automation runner restarts itself after an update, once its current runs finish.
+
 ## [1.28.1] - 2026-12-24
 
 - Yahoo accounts sign in far less often, because Yahoo can refuse sign-ins for hours. Sync, changes, and new mail share one connection, and new mail is checked for every five minutes, or more often while Mail is open, instead of arriving at once. After a refusal, the wait lasts through a restart, and the account shows when the next try is.

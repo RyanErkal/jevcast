@@ -985,13 +985,13 @@ final class MailModel: ObservableObject {
     /// start. The list on hand shows at once; the one that loads next may hold newer mail.
     func openAtTop() {
         opensAtTop = true
-        clearSelection()
         selectTop()
     }
 
     /// The first list after opening is in. A message you chose meanwhile, or asked to open, stays.
+    /// A list the last visit asked for does not count: it ends while this visit's check still runs.
     func finishOpeningAtTop() {
-        guard opensAtTop else { return }
+        guard opensAtTop, statusWork == nil else { return }
         opensAtTop = false
         guard !selectionIsUsers, selectedMessageIDs.isEmpty, pending == nil, selectedID != conversationGroups.first?.latest.summary.rowID else { return }
         selectTop()

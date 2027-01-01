@@ -117,6 +117,40 @@ final class MailReadTests: XCTestCase {
         XCTAssertTrue(rows.contains(try XCTUnwrap(model.selectedConversationRowID)), "The message on screen is one of them")
     }
 
+    /// A list the last visit asked for can end after Mail opens again. This visit's list still moves to newer mail.
+    @MainActor func testALateListFromTheLastVisitDoesNotEndOpening() async throws {
+        try skipLiveMailModelOnCI()
+        let gate = NSLock(), fixtureRoot = root
+        let model = MailModel(aiWriting: { _ in throw CancellationError() }, aiWritingAllowed: { false },
+                              statusProvider: { gate.withLock { .ready(root: fixtureRoot) } }, setRead: { _, _, _, _ in }, mailDefaults: nil)
+        model.refreshStatus()
+        try await wait { model.selectedID != nil && !model.isLoading }
+        let last = try XCTUnwrap(model.messages.last?.rowID)
+        do {
+            gate.lock(); defer { gate.unlock() }
+            model.reload()
+            model.refreshStatus()
+            MailPage(mail: model).resume()
+            try await wait { !model.isLoading }
+            try write("UPDATE messages SET date_received = (SELECT MAX(date_received) + 60 FROM messages) WHERE ROWID = \(last)")
+        }
+        try await wait { model.selectedID == last }
+    }
+
+    @MainActor func testOpeningMailOnADraftClearsSeveralSelectedRows() async throws {
+        let model = try makeModel(Calls())
+        model.refreshStatus()
+        try await wait { model.selectedID != nil && !model.isLoading }
+        let second = try XCTUnwrap(model.messages.dropFirst().first?.rowID)
+        model.select(second, byUser: true)
+        model.selectConversationRows(Set(model.conversationGroups.prefix(3).map(\.latest.summary.rowID)))
+        let shown = model.selectedID
+        model.compose(to: "ann@example.com")
+        MailPage(mail: model).resume()
+        XCTAssertTrue(model.selectedMessageIDs.isEmpty)
+        XCTAssertEqual(model.selectedID, shown, "The draft's message stays")
+    }
+
     /// A message asked for just before Mail closed never opens, or counts as read, the next time.
     @MainActor func testClosingMailDropsTheMessageItWasOpening() async throws {
         let model = try makeModel(Calls())

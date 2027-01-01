@@ -88,6 +88,7 @@ final class MailPage: ObservableObject, LauncherPage {
     func resume() {
         guard let mail else { return }
         mail.treatSelectionAsAutomatic()
+        mail.clearSelection()
         if !composing { mail.openAtTop() }
         expanded = MailReading.split == .messageOnly
         // The preview is always on screen, so a message you move to counts as read after a moment.

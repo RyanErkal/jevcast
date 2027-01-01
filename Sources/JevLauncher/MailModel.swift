@@ -491,6 +491,8 @@ final class MailModel: ObservableObject {
         poll?.cancel(); poll = nil; readTimer?.cancel()
         statusWork?.cancel(); statusWork = nil
         openWork?.cancel(); openWork = nil; pendingOpen = nil
+        // What one visit asked for never acts on the next.
+        pending = nil; opensAtTop = false
         let accounts = Array(changedAccounts)
         changedAccounts = []
         let pending = actionChain
@@ -581,7 +583,9 @@ final class MailModel: ObservableObject {
                 return
             }
             self.fingerprint = MailStore.fingerprint(root: root)
-            self.reload()
+            // An open draft's message, or one you chose while Mail opened, stays when it is on a later page.
+            let draftShows = self.draft != nil && !self.draftSetAside
+            self.reload(keepSelection: self.selectedID != nil && (draftShows || (self.opensAtTop && self.selectionIsUsers)))
             if let rowID = self.pendingOpen { self.pendingOpen = nil; self.open(rowID) }
             if self.poll != nil { self.fetchNewMail() }
         }
@@ -665,7 +669,8 @@ final class MailModel: ObservableObject {
             // Removals older than two minutes are Mail's business again.
             self.removing = self.removing.filter { Date().timeIntervalSince($0.value) < 120 }
             let scopeChanged = Self.query(place, search, self.mailboxes).mailboxes != Self.query(place, search, boxes).mailboxes
-            if self.mailboxes != boxes { self.mailboxes = boxes }
+            // A message opened before the mailboxes loaded could not save its mailbox yet.
+            if self.mailboxes != boxes { self.mailboxes = boxes; self.rememberPosition() }
             if scopeChanged { self.syncPlace() }
             self.confirmReads(page.messages.map { ($0.rowID, $0.read) } + states.map { ($0.key, $0.value.read) })
             let messages = page.messages.filter { self.removing[$0.rowID] == nil }
@@ -988,7 +993,7 @@ final class MailModel: ObservableObject {
     func finishOpeningAtTop() {
         guard opensAtTop else { return }
         opensAtTop = false
-        guard !selectionIsUsers, pending == nil, selectedID != conversationGroups.first?.latest.summary.rowID else { return }
+        guard !selectionIsUsers, selectedMessageIDs.isEmpty, pending == nil, selectedID != conversationGroups.first?.latest.summary.rowID else { return }
         selectTop()
     }
 

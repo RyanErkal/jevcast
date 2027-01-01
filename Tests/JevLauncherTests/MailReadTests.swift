@@ -102,6 +102,69 @@ final class MailReadTests: XCTestCase {
         XCTAssertEqual(model.selectedID, second)
     }
 
+    @MainActor func testSeveralRowsSelectedWhileMailOpensStay() async throws {
+        let model = try makeModel(Calls())
+        model.refreshStatus()
+        try await wait { model.selectedID != nil && !model.isLoading }
+        let rows = Set(model.conversationGroups.prefix(2).map(\.latest.summary.rowID))
+        let last = try XCTUnwrap(model.messages.last?.rowID)
+        try write("UPDATE messages SET date_received = (SELECT MAX(date_received) + 60 FROM messages) WHERE ROWID = \(last)")
+        model.refreshStatus()
+        MailPage(mail: model).resume()
+        model.selectConversationRows(rows)
+        try await wait { model.messages.first?.rowID == last && !model.isLoading }
+        XCTAssertEqual(model.selectedConversationRowIDs, rows)
+        XCTAssertTrue(rows.contains(try XCTUnwrap(model.selectedConversationRowID)), "The message on screen is one of them")
+    }
+
+    /// A message asked for just before Mail closed never opens, or counts as read, the next time.
+    @MainActor func testClosingMailDropsTheMessageItWasOpening() async throws {
+        let model = try makeModel(Calls())
+        model.refreshStatus()
+        try await wait { model.selectedID != nil && !model.isLoading }
+        model.pending = model.messages.last
+        model.stop()
+        model.refreshStatus()
+        MailPage(mail: model).resume()
+        let generation = model.generation
+        try await wait { model.generation != generation && !model.isLoading }
+        XCTAssertEqual(model.selectedID, model.messages.first?.rowID)
+        XCTAssertFalse(model.selectionIsUsers)
+    }
+
+    @MainActor func testAnOpenDraftKeepsItsMessageFromALaterPage() async throws {
+        try FileManager.default.removeItem(atPath: root)
+        try MailFixture.build(root: root, layout: .init(gmailInbox: 260, allMailOnly: 0, sent: 0, trash: 0, exchangeInbox: 0, projects: 0, perFolder: 0))
+        let model = try makeModel(Calls())
+        model.refreshStatus()
+        try await wait { model.selectedID != nil && !model.isLoading }
+        model.loadNextPage()
+        try await wait { model.messages.count > 200 && !model.isLoading }
+        let old = try XCTUnwrap(model.messages.last?.rowID)
+        model.select(old, byUser: true)
+        model.compose(to: "ann@example.com")
+        let generation = model.generation
+        model.refreshStatus()
+        MailPage(mail: model).resume()
+        try await wait { model.generation != generation && !model.isLoading }
+        XCTAssertEqual(model.selectedID, old)
+    }
+
+    /// A message opened from the launcher before the mailboxes load: its mailbox is remembered.
+    @MainActor func testAMessageOpenedFirstRemembersItsMailbox() async throws {
+        let suite = "mail-read-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = try makeModel(Calls(), defaults: defaults)
+        model.refreshStatus()
+        model.open(3)
+        try await wait { model.selectedID == 3 && !model.isLoading }
+        let data = try XCTUnwrap(defaults.data(forKey: MailReadingPosition.key(MailBackend.current)))
+        let saved = try JSONDecoder().decode(MailReadingPosition.self, from: data)
+        XCTAssertEqual(saved.place(in: model.mailboxes), model.place)
+        XCTAssertNotEqual(model.place, .inbox)
+    }
+
     @MainActor func testTheModelsOwnSelectionsStayUnread() async throws {
         let calls = Calls()
         let model = try makeModel(calls)
@@ -230,14 +293,14 @@ final class MailReadTests: XCTestCase {
 
     // MARK: Helpers
 
-    @MainActor private func makeModel(_ calls: Calls) throws -> MailModel {
+    @MainActor private func makeModel(_ calls: Calls, defaults: UserDefaults? = nil) throws -> MailModel {
         try skipLiveMailModelOnCI()
         let fixtureRoot = root
         return MailModel(aiWriting: { _ in throw CancellationError() }, aiWritingAllowed: { false }, statusProvider: { .ready(root: fixtureRoot) },
                          setRead: { read, message, _, _ in
                              calls.add(read, message.rowID)
                              if calls.fails { throw LauncherError("Mail did not answer.") }
-                         })
+                         }, mailDefaults: defaults)
     }
 
     private func write(_ sql: String) throws {

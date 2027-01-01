@@ -40,11 +40,11 @@ protocol PasteboardReading: AnyObject {
     var types: [String] { get }
     func string() -> String?
     /// Writes plain text and returns the new change count.
-    func write(_ text: String) -> Int
+    func write(_ text: String) -> Int?
     /// Reads the current contents off the main thread. Nil when the change count is no longer `expected`.
     func read(limit: Int, expected: Int) async -> ClipRaw?
     /// Writes an entry and returns the new change count.
-    func write(_ payload: ClipPayload) -> Int
+    func write(_ payload: ClipPayload) -> Int?
     /// Presses ⌘V in the app in front. Fakes do nothing.
     func postPaste()
 }
@@ -54,7 +54,7 @@ extension PasteboardReading {
         guard changeCount == expected else { return nil }
         return string().map { ClipRaw(types: types, string: $0) }
     }
-    func write(_ payload: ClipPayload) -> Int {
+    func write(_ payload: ClipPayload) -> Int? {
         write(payload.string ?? payload.fileURLs.map(\.path).joined(separator: "\n"))
     }
     func postPaste() {}
@@ -64,13 +64,16 @@ extension PasteboardReading {
 final class SystemPasteboard: PasteboardReading {
     private let pasteboard = NSPasteboard.general
     var changeCount: Int { pasteboard.changeCount }
-    var types: [String] { pasteboard.types?.map(\.rawValue) ?? [] }
+    /// Every item's types, so a privacy marker on any item counts.
+    var types: [String] {
+        ((pasteboard.types ?? []) + (pasteboard.pasteboardItems ?? []).flatMap(\.types)).map(\.rawValue)
+    }
     func string() -> String? { pasteboard.string(forType: .string) }
     func postPaste() { TextInserter.postPaste() }
-    func write(_ text: String) -> Int {
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-        return pasteboard.changeCount
+    func write(_ text: String) -> Int? {
+        let change = pasteboard.clearContents()
+        guard pasteboard.setString(text, forType: .string), pasteboard.changeCount == change else { return nil }
+        return change
     }
 
     func read(limit: Int, expected: Int) async -> ClipRaw? {
@@ -106,16 +109,19 @@ final class SystemPasteboard: PasteboardReading {
         return raw
     }
 
-    func write(_ payload: ClipPayload) -> Int {
-        pasteboard.clearContents()
+    func write(_ payload: ClipPayload) -> Int? {
         if !payload.fileURLs.isEmpty {
-            pasteboard.writeObjects(payload.fileURLs.map { $0 as NSURL })
-            return pasteboard.changeCount
+            let change = pasteboard.clearContents()
+            guard pasteboard.writeObjects(payload.fileURLs.map { $0 as NSURL }), pasteboard.changeCount == change else { return nil }
+            return change
         }
         let item = NSPasteboardItem()
-        for (type, data) in payload.data { item.setData(data, forType: NSPasteboard.PasteboardType(type)) }
-        if let string = payload.string { item.setString(string, forType: .string) }
-        pasteboard.writeObjects([item])
-        return pasteboard.changeCount
+        for (type, data) in payload.data {
+            guard item.setData(data, forType: NSPasteboard.PasteboardType(type)) else { return nil }
+        }
+        if let string = payload.string, !item.setString(string, forType: .string) { return nil }
+        let change = pasteboard.clearContents()
+        guard pasteboard.writeObjects([item]), pasteboard.changeCount == change else { return nil }
+        return change
     }
 }

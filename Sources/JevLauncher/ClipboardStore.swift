@@ -2,6 +2,19 @@ import Foundation
 import Darwin
 import LauncherCore
 
+/// Why the saved index could not be used. The files it lists are then left alone.
+enum ClipIndexProblem: Error, Sendable {
+    case unreadable, damaged, unsupported
+
+    var guidance: String {
+        switch self {
+        case .unreadable: return "Check that you can open index.json in the Clipboard folder, then retry."
+        case .damaged: return "index.json is damaged. Replace it with a backup, but do not remove it, then retry."
+        case .unsupported: return "A different version of Jevcast saved it. Update Jevcast to open it."
+        }
+    }
+}
+
 /// Blob files and the index for clipboard history. With a folder, everything is on disk
 /// (folder 0700, files 0600); without one, blobs stay in memory. Used only by ClipboardWorker,
 /// so one thread touches it at a time.
@@ -14,6 +27,10 @@ final class ClipboardStore {
     private(set) var failedDeletions: Set<URL> = []
     private(set) var indexSaveFailed = false
     private(set) var blobSaveFailed = false
+    /// A folder whose index could not be used. `folder` is nil meanwhile, so new clips stay in
+    /// memory and nothing here is written or deleted until the user retries, clears, or turns keeping off.
+    private var protected: (folder: URL, problem: ClipIndexProblem)?
+    var indexProblem: ClipIndexProblem? { protected?.problem }
 
     /// Failures stay visible until the same target is successfully removed.
     func remove(_ url: URL) {
@@ -53,6 +70,8 @@ final class ClipboardStore {
         var version = 1
         var entries: [ClipEntry]
     }
+    /// Read first: entries from another version may not decode.
+    private struct IndexHeader: Decodable { var version: Int }
 
     private var indexURL: URL? { folder?.appendingPathComponent("index.json") }
     private func itemFolder(_ id: UUID) -> URL? { folder?.appendingPathComponent(id.uuidString, isDirectory: true) }
@@ -84,11 +103,28 @@ final class ClipboardStore {
 
     // MARK: Index
 
+    /// A missing index is a new store. Any other failure is a problem, never an empty history.
+    private static func readIndex(_ url: URL, allowMissing: Bool) throws -> [ClipEntry] {
+        let data: Data
+        do { data = try Data(contentsOf: url) }
+        catch CocoaError.fileReadNoSuchFile where allowMissing { return [] }
+        catch { throw ClipIndexProblem.unreadable }
+        guard let header = try? JSONDecoder().decode(IndexHeader.self, from: data) else { throw ClipIndexProblem.damaged }
+        guard header.version == 1 else { throw ClipIndexProblem.unsupported }
+        guard let file = try? JSONDecoder().decode(IndexFile.self, from: data) else { throw ClipIndexProblem.damaged }
+        return file.entries
+    }
+
     /// Entries in the index, newest first. Folders with no entry, left by a quit during a delete, are removed.
-    func loadIndex() -> [ClipEntry] {
+    /// When the index cannot be used, nothing is removed and the store keeps new clips in memory.
+    func loadIndex(allowMissing: Bool = true) -> [ClipEntry] {
         guard let folder, let url = indexURL else { return [] }
-        let file = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(IndexFile.self, from: $0) }
-        let entries = file?.version == 1 ? file?.entries ?? [] : []
+        let entries: [ClipEntry]
+        do { entries = try Self.readIndex(url, allowMissing: allowMissing) } catch {
+            protected = (folder, error as? ClipIndexProblem ?? .unreadable)
+            self.folder = nil
+            return []
+        }
         let ids = Set(entries.map(\.id))
         let children = (try? fm.contentsOfDirectory(atPath: folder.path)) ?? []
         for name in children {
@@ -97,6 +133,30 @@ final class ClipboardStore {
             remove(folder.appendingPathComponent(name))
         }
         return entries
+    }
+
+    /// Tries a protected index again, and moves clips held in memory since then to disk. Nil while the problem remains.
+    func recoverIndex() -> [ClipEntry]? {
+        guard let (saved, problem) = protected else { return nil }
+        stopProtecting()
+        let entries = loadIndex(allowMissing: false)
+        guard protected == nil else { return nil }
+        let held = memory
+        memory = [:]
+        for (id, blobs) in held where !write(blobs, for: id) {
+            folder = nil
+            memory = held
+            protected = (saved, problem)
+            return nil
+        }
+        return entries
+    }
+
+    /// The user's own choice to clear, turn off, or stop keeping history also covers a protected folder.
+    private func stopProtecting() {
+        guard let saved = protected?.folder else { return }
+        folder = saved
+        protected = nil
     }
 
     func saveIndex(_ entries: [ClipEntry]) {
@@ -151,8 +211,9 @@ final class ClipboardStore {
 
     /// Moves live blobs into memory, including entries not yet in the index, and deletes the folder.
     func goMemoryOnly(ids: Set<UUID>) {
+        stopProtecting()
         guard let folder else { return }
-        var moved: [UUID: [String: Data]] = [:]
+        var moved = memory
         for child in (try? fm.contentsOfDirectory(atPath: folder.path)) ?? [] {
             guard let id = UUID(uuidString: child), ids.contains(id), let item = itemFolder(id),
                   let names = try? fm.contentsOfDirectory(atPath: item.path) else { continue }
@@ -168,7 +229,7 @@ final class ClipboardStore {
 
     /// Writes memory blobs and the index into `folder`.
     func goPersistent(_ folder: URL, entries: [ClipEntry]) {
-        guard failedDeletions.isEmpty else { return }
+        guard failedDeletions.isEmpty, protected == nil else { return }
         self.folder = folder
         for (id, items) in memory {
             guard write(items, for: id) else {
@@ -189,6 +250,7 @@ final class ClipboardStore {
 
     /// Removes the whole folder, or all memory blobs.
     func deleteAll() {
+        stopProtecting()
         memory = [:]
         var targets = failedDeletions.union([previewDirectory])
         if let folder { targets.insert(folder) }

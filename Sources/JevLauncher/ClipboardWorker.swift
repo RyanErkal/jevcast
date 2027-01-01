@@ -29,7 +29,17 @@ actor ClipboardWorker {
     var failedDeletions: [URL] { store.failedDeletions.sorted { $0.path < $1.path } }
     var blobSaveFailed: Bool { store.blobSaveFailed }
     var indexSaveFailed: Bool { store.indexSaveFailed }
+    var indexProblem: ClipIndexProblem? { store.indexProblem }
     func retryDeletions() { store.retryDeletions() }
+
+    /// Saved entries once a protected index can be read again. Nil when there is no problem, or it remains.
+    func recoverIndex() -> [ClipEntry]? {
+        guard let saved = store.recoverIndex() else { return nil }
+        let kept = saved.filter { hashes[$0.hash] == nil }
+        store.delete(saved.filter { hashes[$0.hash] != nil }.map(\.id))
+        for entry in kept { remember(entry) }
+        return kept
+    }
 
     var isPersistent: Bool { store.folder != nil }
 
@@ -78,7 +88,7 @@ actor ClipboardWorker {
     func setPersistent(_ persist: Bool, entries: [ClipEntry]) {
         guard let folder else { return }
         if persist, store.folder == nil { store.goPersistent(folder, entries: entries) }
-        if !persist, store.folder != nil { store.goMemoryOnly(ids: Set(hashByID.keys)) }
+        if !persist, store.folder != nil || store.indexProblem != nil { store.goMemoryOnly(ids: Set(hashByID.keys)) }
     }
 
     /// Deletes everything, on disk and in memory.

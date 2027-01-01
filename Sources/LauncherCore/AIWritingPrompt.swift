@@ -35,13 +35,14 @@ public struct AIWritingModel: Equatable, Sendable, Identifiable {
 
 /// The kinds of context an AI writing request can carry. Each needs its own switch in Settings.
 public enum AIWritingContext: String, Codable, Sendable, CaseIterable {
-    case typedText, selectedText, mailMessage, calendar, unreadMail, dictation
+    case typedText, selectedText, mailMessage, calendar, googleCalendar, unreadMail, dictation
     public var title: String {
         switch self {
         case .typedText: return "What you typed"
         case .selectedText: return "Selected text"
         case .mailMessage: return "Mail message"
         case .calendar: return "Calendar and reminders"
+        case .googleCalendar: return "Google Calendar"
         case .unreadMail: return "Unread mail list"
         case .dictation: return "Dictation transcript"
         }

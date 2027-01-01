@@ -62,6 +62,11 @@ public struct FileSearchQuery: Equatable, Sendable {
     /// An explicit path supplied as the file request itself.
     public let explicitPath: String?
     public let isExplicitFileSearch: Bool
+    /// True when the words name files themselves: a file, folder, kind, path, or filter. False when
+    /// only a word such as "list" or "find" made the search explicit, which a command can also use.
+    public let namesFiles: Bool
+    /// True for a recognized filter or local folder, such as "kind:pdf" or "in downloads".
+    public let hasLocalFilter: Bool
     public let isValid: Bool
     public let validationError: String?
     public let filterSummary: String
@@ -76,6 +81,8 @@ public struct FileSearchQuery: Equatable, Sendable {
         scopePath = parsed.scopePath
         explicitPath = parsed.explicitPath
         isExplicitFileSearch = parsed.explicitIntent
+        hasLocalFilter = parsed.hasLocalFilter || explicitPath != nil
+        namesFiles = parsed.namesFiles || hasLocalFilter
         isValid = parsed.error == nil
         validationError = parsed.error
         filterSummary = Self.makeSummary(
@@ -173,6 +180,8 @@ public struct FileSearchQuery: Equatable, Sendable {
         var scopePath: String?
         var explicitPath: String?
         var explicitIntent = false
+        var namesFiles = false
+        var hasLocalFilter = false
         var error: String?
     }
 
@@ -222,7 +231,7 @@ public struct FileSearchQuery: Equatable, Sendable {
             }
         }
 
-        func setScope(_ value: String) {
+        func setScope(_ value: String, explicit: Bool = true) {
             let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleaned.isEmpty else {
                 parts.error = "Add a folder after in:."
@@ -244,6 +253,7 @@ public struct FileSearchQuery: Equatable, Sendable {
             } else {
                 parts.error = "Use Downloads, Desktop, Documents, or a quoted path after in:."
             }
+            if explicit, parts.scope != nil || parts.scopePath != nil { parts.hasLocalFilter = true }
             parts.explicitIntent = true
         }
 
@@ -265,10 +275,12 @@ public struct FileSearchQuery: Equatable, Sendable {
                 let value = String(raw.drop { $0 != ":" }.dropFirst())
                 if let kind = kind(for: value) {
                     setKind(kind)
+                    parts.hasLocalFilter = true
                 } else {
                     parts.error = "Unknown file kind: \(value)."
                 }
                 parts.explicitIntent = true
+                parts.namesFiles = true
                 index += 1
                 continue
             }
@@ -277,10 +289,12 @@ public struct FileSearchQuery: Equatable, Sendable {
                 let value = String(raw.drop { $0 != ":" }.dropFirst())
                 if let modified = modified(for: value) {
                     setModified(modified)
+                    parts.hasLocalFilter = true
                 } else {
                     parts.error = "Use today, yesterday, week, last-week, month, or last-month after modified:."
                 }
                 parts.explicitIntent = true
+                parts.namesFiles = true
                 index += 1
                 continue
             }
@@ -294,6 +308,7 @@ public struct FileSearchQuery: Equatable, Sendable {
                     setScope(value)
                     index += 1
                 }
+                parts.namesFiles = true
                 continue
             }
 
@@ -327,6 +342,7 @@ public struct FileSearchQuery: Equatable, Sendable {
                 explicitFileContext = true
                 if let nextValue {
                     setScope(nextValue)
+                    parts.namesFiles = true
                     index += 2
                 } else {
                     parts.error = "Add Downloads, Desktop, Documents, or a quoted path after \(raw)."
@@ -340,6 +356,7 @@ public struct FileSearchQuery: Equatable, Sendable {
                 explicitFileContext = true
                 if let nextValue, let modified = modified(for: nextValue) {
                     setModified(modified)
+                    parts.namesFiles = true
                     index += 2
                 } else if let nextValue, ["this", "last", "past", "previous", "in", "from", "since", "on"].contains(fold(nextValue).lowercased()) {
                     index += 1
@@ -358,6 +375,7 @@ public struct FileSearchQuery: Equatable, Sendable {
                 }
                 setKind(kind)
                 parts.explicitIntent = true
+                parts.namesFiles = true
                 explicitFileContext = true
                 index += 1
                 continue
@@ -371,7 +389,7 @@ public struct FileSearchQuery: Equatable, Sendable {
             }
 
             if explicitFileContext, lower == "downloads" || lower == "desktop", parts.scope == nil, parts.scopePath == nil {
-                setScope(lower)
+                setScope(lower, explicit: false)
                 explicitFileContext = true
                 index += 1
                 continue
@@ -391,6 +409,7 @@ public struct FileSearchQuery: Equatable, Sendable {
             if lower == "folder" || lower == "folders" {
                 setKind(.folder)
                 parts.explicitIntent = true
+                parts.namesFiles = true
                 index += 1
                 continue
             }
@@ -400,6 +419,7 @@ public struct FileSearchQuery: Equatable, Sendable {
                     parts.explicitIntent = true
                     explicitFileContext = true
                 }
+                if lower == "file" || lower == "files" { parts.namesFiles = true }
                 index += 1
                 continue
             }

@@ -93,7 +93,7 @@ struct ClipboardSettingsSections: View {
                     .disabled(!preferences.clipboardSettings.persist || !FileManager.default.fileExists(atPath: ClipboardStore.defaultFolder.path))
                     Spacer()
                     Button("Clear History…", role: .destructive) { confirmingClear = true }
-                        .disabled(history.entries.isEmpty && !history.canUndoDelete)
+                        .disabled(history.entries.isEmpty && !history.canUndoDelete && history.indexProblem == nil)
                 }
                 .confirmationDialog("Clear clipboard history?", isPresented: $confirmingClear) {
                     Button("Clear History", role: .destructive) { history.clear() }

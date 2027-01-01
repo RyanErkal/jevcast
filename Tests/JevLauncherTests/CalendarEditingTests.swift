@@ -38,7 +38,7 @@ private final class FakeCalendarWriter: CalendarWriting {
     var changeCount = 0
     var types: [String] = []
     func string() -> String? { nil }
-    func write(_ text: String) -> Int { changeCount += 1; return changeCount }
+    func write(_ text: String) -> Int? { changeCount += 1; return changeCount }
 }
 
 @MainActor

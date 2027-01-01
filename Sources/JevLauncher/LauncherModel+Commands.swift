@@ -12,19 +12,20 @@ extension LauncherModel {
             rows.append(Self.systemRow(command, score: score * 100))
         }
         for command in preferences.customCommands {
-            // "Open repo swift" passes "swift" to a command that takes {input}.
-            if command.takesInput, q.lowercased().hasPrefix(command.name.lowercased() + " ") {
-                let input = String(q.dropFirst(command.name.count + 1)).trimmingCharacters(in: .whitespaces)
-                if !input.isEmpty {
-                    rows.append(LauncherResult(id: "custom:\(command.id):input", title: "\(command.name): \(input)", detail: "Your command",
-                                               symbol: "terminal", action: .custom(command, input: input), score: 1750))
-                    continue
-                }
+            if let row = Self.inputRow(command, query: q) {
+                rows.append(row)
+                continue
             }
             guard let score = appSearchIndex.scoreAction(id: "custom:" + command.id, title: command.name, query: query) else { continue }
             rows.append(Self.customRow(command, score: score * 100))
         }
         return rows
+    }
+
+    static func inputRow(_ command: CustomCommand, query: String) -> LauncherResult? {
+        guard let input = command.input(in: query) else { return nil }
+        return LauncherResult(id: "custom:\(command.id):input", title: "\(command.name): \(input)", detail: "Your command",
+                              symbol: "terminal", action: .custom(command, input: input), score: 1750)
     }
 
     /// A row for a remembered or Jev-chosen command ID, or nil for another kind of ID.
@@ -201,6 +202,7 @@ extension LauncherModel {
             let phrase = "stop \(portName(listener)) on port \(listener.port)"
             return portOwner(listener) == .system ? phrase + ". It is a macOS service and may start again" : phrase
         case .command(let command): return command.title.lowercased()
+        case .workflow(let workflow): return "run " + workflow.commandsToConfirm.joined(separator: ", ") + " in “\(workflow.name)”"
         default: return result.title.lowercased()
         }
     }

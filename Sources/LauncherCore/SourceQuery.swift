@@ -55,6 +55,7 @@ public struct SourceQuery: Equatable, Sendable {
         let phrase = words.joined(separator: " ")
         for entry in keywords {
             if phrase == entry.phrase { return SourceQuery(kind: entry.kind, filter: "", explicit: hadLeadIn || entry.phrase.contains(" ")) }
+            if phrase == entry.phrase + " list" { return SourceQuery(kind: entry.kind, filter: "", explicit: true) }
             guard entry.takesFilter, phrase.hasPrefix(entry.phrase + " ") else { continue }
             return SourceQuery(kind: entry.kind, filter: String(phrase.dropFirst(entry.phrase.count + 1)).trimmingCharacters(in: .whitespaces), explicit: true)
         }

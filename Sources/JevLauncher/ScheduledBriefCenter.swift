@@ -26,6 +26,8 @@ final class ScheduledBriefCenter: ObservableObject {
     private let defaults: UserDefaults
     private let send: (AIWritingRequest) async throws -> AIWritingReply
     private let allowed: () -> Set<AIWritingContext>
+    private let google: GoogleCalendarAccounts?
+    private let macEvents: @MainActor (DateInterval) async -> [CalendarPage.Event]?
     private var loop: Task<Void, Never>?
     private var wakeObserver: NSObjectProtocol?
     static let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -37,7 +39,10 @@ final class ScheduledBriefCenter: ObservableObject {
     var onFailure: ((ScheduledBriefRun) -> Void)?
 
     init(defaults: UserDefaults = .standard, folder: URL = ScheduledBriefCenter.folder,
-         send: @escaping (AIWritingRequest) async throws -> AIWritingReply, allowed: @escaping () -> Set<AIWritingContext>) {
+         send: @escaping (AIWritingRequest) async throws -> AIWritingReply, allowed: @escaping () -> Set<AIWritingContext>,
+         google: GoogleCalendarAccounts? = nil,
+         macEvents: @escaping @MainActor (DateInterval) async -> [CalendarPage.Event]? = { await ScheduledBriefCenter.readMacEvents($0) }) {
+        self.google = google; self.macEvents = macEvents
         self.defaults = defaults; self.send = send; self.allowed = allowed; self.resultsFolder = folder
         tasks = defaults.data(forKey: AIWritingStorageKeys.tasks).flatMap { try? JSONDecoder().decode([ScheduledBrief].self, from: $0) } ?? []
         runs = defaults.data(forKey: AIWritingStorageKeys.taskRuns).flatMap { try? JSONDecoder().decode([ScheduledBriefRun].self, from: $0) } ?? []
@@ -64,6 +69,11 @@ final class ScheduledBriefCenter: ObservableObject {
     /// Kinds of data a task reads that the user has not allowed.
     func refused(_ task: ScheduledBrief) -> [ScheduledBriefContext] {
         task.contexts.filter { !allowed().contains($0.aiWritingContext) }
+    }
+
+    /// True when a task reads the calendar and leaves out connected Google accounts, which have their own switch.
+    func leavesOutGoogle(_ task: ScheduledBrief) -> Bool {
+        task.contexts.contains(.calendar) && !allowed().contains(.googleCalendar) && google?.connected.isEmpty == false
     }
 
     // MARK: Scheduling
@@ -125,8 +135,10 @@ final class ScheduledBriefCenter: ObservableObject {
                 guard refused.isEmpty else {
                     throw LauncherError("This task reads " + refused.map(\.title).joined(separator: " and ").lowercased() + ". Turn that on in Settings › AI › Writing.")
                 }
-                let sections = await Self.gather(task.contexts)
-                let sent = Array(Set(task.contexts.map(\.aiWritingContext))).sorted { $0.rawValue < $1.rawValue }
+                let (sections, readsGoogle) = await self.gather(task.contexts)
+                var kinds = Set(task.contexts.map(\.aiWritingContext))
+                if readsGoogle { kinds.insert(.googleCalendar) }
+                let sent = kinds.sorted { $0.rawValue < $1.rawValue }
                 let reply = try await self.send(.task(task, sections: sections, sent: sent, now: date))
                 guard let file = Self.write(task, text: reply.text, date: date, in: self.resultsFolder) else {
                     throw LauncherError("The result could not be saved. Check the results folder and try again.")
@@ -179,18 +191,17 @@ final class ScheduledBriefCenter: ObservableObject {
 
     /// Today's events, open reminders due by tomorrow, and unread inbox mail: titles, times, senders,
     /// and previews only. Each kind is read only when the task names it and the user allowed it.
-    static func gather(_ contexts: [ScheduledBriefContext]) async -> [(title: String, text: String)] {
-        var sections: [(String, String)] = []
+    /// `readsGoogle` is true when the text holds events of a connected Google account.
+    private func gather(_ contexts: [ScheduledBriefContext]) async -> (sections: [(title: String, text: String)], readsGoogle: Bool) {
+        var readsGoogle = false
+        var sections: [(title: String, text: String)] = []
         let store = Permissions.events
         let cal = Calendar.current
         let today = cal.startOfDay(for: Date())
         if contexts.contains(.calendar) {
-            if EKEventStore.authorizationStatus(for: .event) == .fullAccess, let end = cal.date(byAdding: .day, value: 2, to: today) {
-                let events = store.events(matching: store.predicateForEvents(withStart: today, end: end, calendars: nil))
-                    .filter { $0.status != .canceled }.sorted { $0.startDate < $1.startDate }.prefix(40)
-                let lines = events.map { "- \(CalendarSource.when($0)): \($0.title ?? "Untitled")" + ($0.location.map { " (\($0))" } ?? "") }
-                sections.append(("Calendar", lines.isEmpty ? "No events today or tomorrow." : lines.joined(separator: "\n")))
-            } else { sections.append(("Calendar", "Calendar access is off, so events could not be read.")) }
+            let calendar = await calendarText(DateInterval(start: today, end: cal.date(byAdding: .day, value: 2, to: today)!))
+            sections.append(("Calendar", calendar.text))
+            readsGoogle = calendar.readsGoogle
         }
         if contexts.contains(.reminders) {
             if EKEventStore.authorizationStatus(for: .reminder) == .fullAccess, let end = cal.date(byAdding: .day, value: 2, to: today) {
@@ -213,6 +224,32 @@ final class ScheduledBriefCenter: ObservableObject {
                 sections.append(("Unread mail", lines.isEmpty ? "No unread mail in the inbox." : lines.joined(separator: "\n")))
             } else { sections.append(("Unread mail", "Mail could not be read. Jevcast needs Full Disk Access.")) }
         }
-        return sections
+        return (sections, readsGoogle)
+    }
+
+    /// This Mac's events, and the saved events of connected Google accounts when their own switch is on.
+    /// Without that switch, Google's events are not read at all.
+    private func calendarText(_ range: DateInterval) async -> (text: String, readsGoogle: Bool) {
+        let accounts = allowed().contains(.googleCalendar) ? google?.connected ?? [] : []
+        let mac = await macEvents(range)
+        guard mac != nil || !accounts.isEmpty else { return ("Calendar access is off, so events could not be read.", false) }
+        let saved = await CalendarPage.savedGoogleEvents(accounts, in: range, covering: range)
+        let added = CalendarPage.addedByGoogle(saved.events, to: mac ?? [])
+        let events = ((mac ?? []) + added).sorted { $0.start < $1.start }.prefix(40)
+        var lines: [String] = events.map { event in
+            "- \(CalendarSource.when(start: event.start, end: event.end, allDay: event.allDay)): \(event.title)" + (event.location.isEmpty ? "" : " (\(event.location))")
+        }
+        if lines.isEmpty && !saved.incomplete { lines.append("No events today or tomorrow.") }
+        let readsGoogle = events.contains { $0.accountID != nil }
+        if readsGoogle { lines.append("Google events are from the last time Calendar loaded them, so a recent change may be missing.") }
+        if saved.incomplete { lines.append("Some Google events could not be read. Opening Calendar in Jevcast loads them.") }
+        return (lines.joined(separator: "\n"), readsGoogle)
+    }
+
+    /// Nil when Jevcast may not read this Mac's calendars.
+    private static func readMacEvents(_ range: DateInterval) async -> [CalendarPage.Event]? {
+        guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return nil }
+        nonisolated(unsafe) let store = Permissions.events
+        return await Task.detached(priority: .utility) { CalendarPage.fetch(store, range) }.value
     }
 }

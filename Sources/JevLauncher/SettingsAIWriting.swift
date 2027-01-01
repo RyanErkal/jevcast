@@ -53,6 +53,8 @@ struct AIWritingSettings: View {
                 Toggle("Selected text, for rewrites and explanations", isOn: $preferences.aiWritingSendsSelection)
                 Toggle("Mail messages, for summaries and reply drafts", isOn: $preferences.aiWritingSendsMail)
                 Toggle("Calendar and reminders, for scheduled briefs", isOn: $preferences.aiWritingSendsCalendar)
+                Toggle("Include connected Google calendars in scheduled briefs", isOn: $preferences.aiWritingSendsGoogleCalendar)
+                    .disabled(!preferences.aiWritingSendsCalendar)
                 Toggle("Unread mail list (senders, subjects, previews), for scheduled briefs", isOn: $preferences.aiWritingSendsUnreadMail)
                 if DictationEngines.isSupported {
                     Toggle("Dictation transcripts, to fix punctuation and remove fillers", isOn: $preferences.aiWritingSendsDictation)

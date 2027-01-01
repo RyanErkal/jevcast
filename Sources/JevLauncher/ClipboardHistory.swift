@@ -17,6 +17,8 @@ final class ClipboardHistory: ObservableObject {
     @Published private(set) var failedDeletions: [URL] = []
     @Published private(set) var indexSaveFailed = false
     @Published private(set) var blobSaveFailed = false
+    /// The saved history could not be opened. It is left as it is, and new clips stay in memory.
+    @Published private(set) var indexProblem: ClipIndexProblem?
     @Published private(set) var loaded = false
     @Published private(set) var settings = ClipboardSettings()
     var isEnabled: Bool { settings.enabled }
@@ -29,6 +31,11 @@ final class ClipboardHistory: ObservableObject {
     private let pasteboard: PasteboardReading
     private let frontmost: () -> ClipSource?
     private var lastChangeCount: Int
+    /// The clipboard's change count while it holds a copy from an app the user ignores.
+    private var ignoredChange: Int?
+    /// What a delayed paste checks. Tests replace both.
+    var canPaste: () -> Bool = { AXIsProcessTrusted() }
+    var frontPID: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
     private var timer: Timer?
     /// Captures run one after another, in the order they were copied.
     private var chain: Task<Void, Never>?
@@ -95,9 +102,7 @@ final class ClipboardHistory: ObservableObject {
                 await worker.setPersistent(persist, entries: loaded)
                 guard let self, self.isEnabled else { return }
                 guard self.generation == generation else { self.loaded = true; return }
-                // A damaged index may list an ID twice; the first is kept.
-                var seen = Set<UUID>()
-                self.entries = loaded.sorted { $0.copiedAt > $1.copiedAt }.filter { seen.insert($0.id).inserted }
+                self.entries = Self.newestFirst(loaded)
                 self.rebuildKeys()
                 self.loaded = true
                 self.prune(saves: self.entries.count != loaded.count)
@@ -113,6 +118,12 @@ final class ClipboardHistory: ObservableObject {
             }
             if next.retention != previous.retention { prune() }
         }
+    }
+
+    /// An index may list an ID twice; the newest is kept.
+    private static func newestFirst(_ entries: [ClipEntry]) -> [ClipEntry] {
+        var seen = Set<UUID>()
+        return entries.sorted { $0.copiedAt > $1.copiedAt }.filter { seen.insert($0.id).inserted }
     }
 
     private func startTimer() {
@@ -140,13 +151,20 @@ final class ClipboardHistory: ObservableObject {
         failedDeletions = await worker.failedDeletions
         indexSaveFailed = await worker.indexSaveFailed
         blobSaveFailed = await worker.blobSaveFailed
+        indexProblem = await worker.indexProblem
     }
 
     func retryStorageCleanup() {
+        let generation = generation
         enqueue { [weak self] in
             guard let self else { return }
             await self.worker.retryDeletions()
             if self.isEnabled {
+                if let saved = await self.worker.recoverIndex(), self.generation == generation {
+                    self.entries = Self.newestFirst(self.entries + saved)
+                    self.rebuildKeys()
+                    self.prune(saves: false)
+                }
                 await self.worker.setPersistent(self.settings.persist, entries: self.entries)
                 await self.worker.saveIndex(self.entries)
             }
@@ -175,7 +193,17 @@ final class ClipboardHistory: ObservableObject {
     /// Advances past a pasteboard write Jevcast made itself (such as restoring the clipboard after dictation)
     /// so the restored item is not re-captured under the current front app.
     func ignoreChangeCount(_ count: Int) {
-        if count > lastChangeCount { lastChangeCount = count }
+        guard count > lastChangeCount else { return }
+        lastChangeCount = count
+        if ignoredChange != nil { ignoredChange = count }
+    }
+
+    /// Notes a write Jevcast made from history, so it is not recorded as a new copy.
+    private func wrote(_ change: Int?) -> Int? {
+        guard let change else { return nil }
+        lastChangeCount = change
+        ignoredChange = nil
+        return change
     }
 
     /// Reads the change count only. A change queues a capture on the worker.
@@ -190,7 +218,8 @@ final class ClipboardHistory: ObservableObject {
         lastChangeCount = count
         guard !Self.shouldSkip(types: pasteboard.types) else { return }
         let source = frontmost()
-        guard !settings.ignores(source?.bundleID) else { return }
+        guard !settings.ignores(source?.bundleID) else { ignoredChange = count; return }
+        ignoredChange = nil
         let settings = settings, pasteboard = pasteboard, worker = worker, generation = generation
         enqueue { [weak self] in
             guard let self, self.isEnabled, self.generation == generation, self.sameCapturePolicy(as: settings) else { return }
@@ -243,7 +272,7 @@ final class ClipboardHistory: ObservableObject {
     /// Adds text made in the app, such as a transform result, and puts it on the clipboard.
     @discardableResult
     func addText(_ text: String, now: Date = Date()) async -> ClipEntry? {
-        lastChangeCount = pasteboard.write(ClipPayload(string: text))
+        _ = wrote(pasteboard.write(ClipPayload(string: text)))
         guard isEnabled else { return nil }
         let worker = worker, generation = generation, settings = settings
         var added: ClipEntry?
@@ -285,6 +314,11 @@ final class ClipboardHistory: ObservableObject {
     /// Puts entries back on the pasteboard without recording them as a new copy. Several entries
     /// are joined by newlines.
     func restore(_ items: [ClipEntry], plain: Bool = false) async -> Bool {
+        await writeBack(items, plain: plain, ifUnchangedFrom: pasteboard.changeCount) != nil
+    }
+
+    /// The change count of the write, or nil when nothing was written.
+    private func writeBack(_ items: [ClipEntry], plain: Bool = false, ifUnchangedFrom expected: Int) async -> Int? {
         let worker = worker, generation = generation
         let payload: ClipPayload?
         if items.count == 1, let item = items.first {
@@ -292,53 +326,57 @@ final class ClipboardHistory: ObservableObject {
         } else {
             var full: [UUID: String] = [:]
             for item in items where item.kind.isText {
-                guard let text = await worker.fullText(item) else { return false }
+                guard let text = await worker.fullText(item) else { return nil }
                 full[item.id] = text
             }
             let joined = ClipSearch.joined(items) { full[$0.id] }
             payload = joined.isEmpty ? nil : ClipPayload(string: joined)
         }
-        guard let payload, self.generation == generation else { return false }
-        lastChangeCount = pasteboard.write(payload)
-        return true
+        guard let payload, self.generation == generation, pasteboard.changeCount == expected else { return nil }
+        return wrote(pasteboard.write(payload))
     }
 
     /// Restore for a launcher row: text in the index goes at once; anything else is read first.
     /// A paste waits for the write.
     func restore(_ item: ClipEntry, paste: Bool = false, target: pid_t? = nil) {
-        let target = target ?? NSWorkspace.shared.frontmostApplication?.processIdentifier
         if item.kind.isText, !item.textInBlob, !item.hasRTF, !item.hasHTML, let text = item.text {
-            lastChangeCount = pasteboard.write(ClipPayload(string: text))
-            if paste { Task { _ = await pasteRestored(to: target) } }
+            let change = wrote(pasteboard.write(ClipPayload(string: text)))
+            if paste { pasteSoon(change, to: target) }
             return
         }
+        let expected = pasteboard.changeCount
         Task {
-            guard await restore([item]) else { return }
-            if paste { _ = await pasteRestored(to: target) }
+            guard let change = await writeBack([item], ifUnchangedFrom: expected) else { return }
+            if paste { pasteSoon(change, to: target) }
         }
-    }
-
-    /// Do not send a delayed paste to a different app or paste a newer clipboard value.
-    func pasteRestored(to target: pid_t?) async -> Bool {
-        guard AXIsProcessTrusted(), let target, target != getpid() else { return false }
-        let expected = lastChangeCount
-        try? await Task.sleep(nanoseconds: 180_000_000)
-        guard !Task.isCancelled, pasteboard.changeCount == expected,
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == target else { return false }
-        pasteboard.postPaste()
-        return true
     }
 
     /// Puts text on the clipboard for a launcher row, such as a calculator answer. History records it like any copy.
-    func copy(_ text: String) { _ = pasteboard.write(text) }
+    /// Returns the change count of the write, for `pasteSoon`.
+    @discardableResult
+    func copy(_ text: String) -> Int? { pasteboard.write(text) }
 
-    /// The clipboard's plain text now, for snippets that insert it.
-    var currentText: String? { pasteboard.string() }
+    /// The clipboard's plain text now, for snippets that insert it. Throws when the copy is marked private
+    /// or came from an ignored app. Recording must be on to know the app.
+    func textForSnippet() throws -> String? {
+        poll()
+        let change = pasteboard.changeCount
+        guard change != ignoredChange, !Self.shouldSkip(types: pasteboard.types) else {
+            throw LauncherError("The clipboard holds a private item, so this snippet was not used.")
+        }
+        let text = pasteboard.string()
+        guard pasteboard.changeCount == change else { throw LauncherError("The clipboard changed. Try the snippet again.") }
+        return text
+    }
 
-    /// Pastes into the app in front once the launcher has closed. Needs Accessibility access.
-    func pasteSoon() {
-        let pasteboard = pasteboard
-        Paster.pasteSoon { pasteboard.postPaste() }
+    /// Pastes the write made at `change` into `target` once the launcher has closed. Get `target` before closing.
+    @discardableResult
+    func pasteSoon(_ change: Int?, to target: pid_t?) -> Task<Bool, Never> {
+        let pasteboard = pasteboard, trusted = canPaste(), front = frontPID
+        return Task {
+            guard let change else { return false }
+            return await Paster.paste(change, to: target, on: pasteboard, trusted: trusted, front: front)
+        }
     }
 
     // MARK: Changes

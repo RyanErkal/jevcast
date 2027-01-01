@@ -224,11 +224,16 @@ struct ClipboardStorageWarning: View {
     @ObservedObject var history: ClipboardHistory
 
     var body: some View {
-        if !history.failedDeletions.isEmpty || history.indexSaveFailed || history.blobSaveFailed {
+        if !history.failedDeletions.isEmpty || history.indexSaveFailed || history.blobSaveFailed || history.indexProblem != nil {
             VStack(alignment: .leading, spacing: 6) {
                 if !history.failedDeletions.isEmpty {
                     Text("Some clipboard files could not be deleted.")
                     Button("Show in Finder") { Frontmost.reveal(history.failedDeletions) }
+                }
+                if let problem = history.indexProblem {
+                    Text("Saved clipboard history could not be opened. Nothing in it was deleted. " + problem.guidance)
+                    Text("New copies are kept only until you quit. To start again, use Clear History in Settings › General › Clipboard.")
+                    Button("Show in Finder") { if let folder = history.worker.folder { Frontmost.reveal([folder]) } }
                 }
                 if history.blobSaveFailed {
                     Text("Some clipboard data could not be saved. Check available disk space and copy the item again.")

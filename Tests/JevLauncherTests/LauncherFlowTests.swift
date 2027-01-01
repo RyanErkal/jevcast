@@ -604,6 +604,18 @@ final class LauncherFlowTests: XCTestCase {
             XCTAssertEqual(model.selected?.title, "120")
         }
     }
+    @MainActor func testWorkflowConfirmationNamesEveryDisruptiveCommand() {
+        withModel { model in
+            let commands = SystemCommands.all.filter(\.confirm)
+            let workflow = Workflow(name: "Shutdown", steps: commands.map { .init(kind: .command, value: $0.id) })
+            let row = model.workflowRow(workflow, score: 0)
+            XCTAssertTrue(row.needsConfirmation)
+            for command in commands { XCTAssertTrue(model.confirmPhrase(row).contains(command.title)) }
+            let safe = Workflow(name: "Pause", steps: [.init(kind: .wait, value: "1")])
+            XCTAssertFalse(model.workflowRow(safe, score: 0).needsConfirmation)
+        }
+    }
+
     @MainActor func testCustomCommandInputAndSnippetsAndWorkflows() {
         let (model, preferences, defaults, suite) = makeModel(jev: HeldJev())
         defer { defaults.removePersistentDomain(forName: suite) }

@@ -70,6 +70,7 @@ struct LauncherResult: Identifiable {
     var needsConfirmation: Bool {
         switch action {
         case .command(let command): return command.confirm
+        case .workflow(let workflow): return !workflow.commandsToConfirm.isEmpty
         case .thing(let thing): return thing.primary?.confirm ?? false
         default: return false
         }
@@ -103,7 +104,8 @@ final class LauncherModel: ObservableObject {
     @Published private(set) var targetName = "Active Window"
     @Published private(set) var fileStatus = ""
     private var parsedFileQuery = FileSearchQuery(text: "")
-    var isFileSearch: Bool { parsedFileQuery.isExplicitFileSearch }
+    private(set) var fileRoute: FileRoute = .other
+    var isFileSearch: Bool { fileRoute == .files }
     /// Filter text when the query asks for clipboard history.
     private var clipboardFilter: String? { isFileSearch ? nil : ClipboardHistory.filter(for: query) }
     var isClipboardSearch: Bool { clipboardFilter != nil }
@@ -117,10 +119,16 @@ final class LauncherModel: ObservableObject {
     }
     /// An explicit file search that has not finished.
     var isSearchingFiles: Bool { isFileSearch && fileStatus.hasPrefix("Searching") }
+    /// A mixed search whose file lookup has not answered yet.
+    @Published private(set) var isAwaitingFiles = false
+    /// The revision the last file lookup ran for. Another revision drops its answer.
+    private var fileLookupRevision: UUID?
+    /// Until local results answer, Return must not send the typed text to the web.
+    private var awaitsLocalResults: Bool { isAwaitingFiles || (sourceQuery != nil && isLoadingSource) }
     /// Work the footer shows a spinner for, or nil.
     var loadingStatus: String? {
         if launchingAppID != nil { return "Opening application…" }
-        if isSearchingFiles { return "Searching files…" }
+        if isSearchingFiles || (isAwaitingFiles && selected == nil) { return "Searching files…" }
         if aiStatus == Self.interpreting { return "Thinking…" }
         if aiWritingAnswer?.isLoading == true { return "Writing…" }
         if catalogue.scanning && catalogue.entries.isEmpty && !isFileSearch && !isClipboardSearch { return "Finding apps…" }
@@ -132,15 +140,15 @@ final class LauncherModel: ObservableObject {
     /// Voice setup lives in Settings › Voice; the strip shows voice only after a real failure.
     var notice: Notice? {
         if let message { return Notice(symbol: "exclamationmark.triangle.fill", text: message, tone: .warning) }
-        if let error = speech.errorMessage ?? voiceError { return Notice(symbol: "mic.slash", text: error, tone: .warning) }
-        if case .window = selected?.action, !WindowManager.hasPermission {
-            return Notice(symbol: "macwindow.badge.plus", text: "Window control needs Accessibility access.", tone: .info, action: .allowAccessibility)
-        }
         if let pending = selected, pending.id == pendingConfirmID {
             if case .stopProcess = pending.action {
                 return Notice(symbol: "exclamationmark.circle", text: "Press ⌫ again to " + confirmPhrase(pending) + ".", tone: .warning)
             }
             return Notice(symbol: "exclamationmark.circle", text: "Press Return again to " + confirmPhrase(pending) + ".", tone: .warning)
+        }
+        if let error = speech.errorMessage ?? voiceError { return Notice(symbol: "mic.slash", text: error, tone: .warning) }
+        if case .window = selected?.action, !WindowManager.hasPermission {
+            return Notice(symbol: "macwindow.badge.plus", text: "Window control needs Accessibility access.", tone: .info, action: .allowAccessibility)
         }
         if let sourceNotice { return sourceNotice }
         if let portNotice { return Notice(symbol: "network", text: portNotice, tone: .info) }
@@ -169,7 +177,7 @@ final class LauncherModel: ObservableObject {
         case .stopProcess(let listener): return "Open localhost:\(listener.port)"
         case .appThenWindow: return "Open and Arrange"
         case .shortcut: return "Run Shortcut"
-        case .workflow: return "Run Workflow"
+        case .workflow: return selected.id == pendingConfirmID ? "Confirm" : "Run Workflow"
         case .snippet: return "Copy Snippet"
         case .timer: return "Start Timer"
         case .cancelTimer: return "Cancel Timer"
@@ -267,7 +275,7 @@ final class LauncherModel: ObservableObject {
     lazy var scheduledBriefs = ScheduledBriefCenter(defaults: preferences.storage, send: { [weak self] request in
         guard let self else { throw CancellationError() }
         return try await self.sendAIWriting(request)
-    }, allowed: { [weak self] in self?.allowedAIWritingContext ?? [] })
+    }, allowed: { [weak self] in self?.allowedAIWritingContext ?? [] }, google: UISnapshots.directory == nil ? .shared : nil)
     /// Background automations, set by the app. Nil in tests and before launch finishes.
     var automationCenter: AutomationCenter?
     /// Opens a task result window, set by the app.
@@ -290,7 +298,10 @@ final class LauncherModel: ObservableObject {
     /// Builds a view, set by the app.
     var makePage: ((ViewID) -> LauncherPage?)?
     /// The row that is waiting for a second Return.
-    @Published var pendingConfirmID: String?
+    @Published var pendingConfirmID: String? {
+        didSet { if pendingConfirmID == nil { pendingWorkflowPlan = nil } }
+    }
+    private var pendingWorkflowPlan: WorkflowPlan?
     private var subscriptions = Set<AnyCancellable>()
 
     init(preferences: Preferences, catalogue: AppCatalogue, files: FileSearching? = nil,
@@ -331,7 +342,7 @@ final class LauncherModel: ObservableObject {
         windowCapture = targetApp.map { WindowManager.captureTarget(appPID: $0.processIdentifier) }
         windows.gap = preferences.gap
         visible = true; acceptsSpeech = true; manualSelection = false; isComposingSearch = false; query = ""; message = nil; voiceError = nil
-        parsedFileQuery = FileSearchQuery(text: ""); fileStatus = ""
+        parsedFileQuery = FileSearchQuery(text: ""); fileRoute = .other; fileStatus = ""; isAwaitingFiles = false
         previousFileResults = []; fileResults = []; promotedID = nil; semanticResult = nil; revision = UUID()
         portQuery = nil; listeners = []; portDetails = [:]; stoppedNotice = nil; isLoadingPorts = false; pendingConfirmID = nil
         sourceQuery = nil; sourceRows = []; sourceProblem = nil; sourceNote = nil; isLoadingSource = false
@@ -384,15 +395,21 @@ final class LauncherModel: ObservableObject {
         dismissAIWriting()
         let wasFileSearch = isFileSearch
         // "/cal" lists functions, not files under "/cal".
-        parsedFileQuery = FileSearchQuery(text: Self.prefix(for: text) == nil ? text : ""); fileStatus = ""
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = Self.prefix(for: trimmed)
+        parsedFileQuery = FileSearchQuery(text: prefix == nil ? text : "")
+        fileRoute = fileRoute(for: trimmed, files: parsedFileQuery)
+        fileStatus = ""
+        if isAwaitingFiles { isAwaitingFiles = false }
         if isFileSearch && wasFileSearch && parsedFileQuery.isValid {
             if !fileResults.isEmpty { previousFileResults = fileResults }
         } else { previousFileResults = [] }
         query = text; message = nil; manualSelection = false; fileResults = []; promotedID = nil; semanticResult = nil
-        pendingConfirmID = nil; portQuery = PortQuery.parse(text); listeners = []; portDetails = [:]; stoppedNotice = nil; jevPick = nil; jevWindowTarget = nil
+        pendingConfirmID = nil; listeners = []; portDetails = [:]; stoppedNotice = nil; jevPick = nil; jevWindowTarget = nil
         let previousKind = sourceQuery?.kind
-        if Self.prefix(for: text) != nil { portQuery = nil }
-        sourceQuery = isFileSearch || portQuery != nil || Self.prefix(for: text) != nil ? nil : SourceQuery.parse(text)
+        let acceptsSources = fileRoute == .other && prefix == nil && !isClipboardSearch
+        portQuery = acceptsSources ? PortQuery.parse(text) : nil
+        sourceQuery = acceptsSources && portQuery == nil ? SourceQuery.parse(text) : nil
         if sourceQuery.map({ source($0.kind) == nil }) ?? false { sourceQuery = nil }
         // The same source keeps its rows on screen, not runnable, until the new filter loads.
         sourceRows = sourceQuery?.kind == previousKind ? sourceRows.map { var row = $0; row.isCurrent = false; return row } : []
@@ -403,23 +420,40 @@ final class LauncherModel: ObservableObject {
         loadContextIfNeeded(text.trimmingCharacters(in: .whitespaces))
         if isFileSearch { fileStatus = parsedFileQuery.validationError ?? "Searching files…" }
         rebuild()
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Clipboard filters and keyword searches with text stay local and skip file search.
-        guard !trimmed.isEmpty, !isClipboardSearch, Self.prefix(for: trimmed) == nil, Quicklink.match(trimmed, in: preferences.quicklinks)?.query.isEmpty ?? true else { return }
+        guard !trimmed.isEmpty, !isClipboardSearch, prefix == nil, fileRoute != .localCommand else { return }
+        let keyword = Quicklink.match(trimmed, in: preferences.quicklinks)?.query
+        if isFileSearch {
+            let terms = keyword ?? siteSearchText(trimmed) ?? trimmed
+            searchFiles(terms.isEmpty ? trimmed : terms, revision: current)
+            return
+        }
+        guard keyword?.isEmpty ?? true else { return }
         if let portQuery { loadPorts(portQuery, revision: current, promoteFirst: false) }
         if sourceQuery != nil { loadSource(revision: current, delay: 120_000_000) }
-        if portQuery == nil && (isFileSearch || (sourceQuery == nil && !hasClearLocalAnswer && usesMixedResults(minimumLength: 3))) {
-            work = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 120_000_000)
-                guard !Task.isCancelled, let self, self.revision == current else { return }
-                self.files.search(trimmed, folders: self.preferences.fileFolders) { [weak self] found in
-                    guard let self, self.visible, self.revision == current else { return }
-                    guard !self.previousFileResults.isEmpty || self.fileResults != found else { return }
-                    self.previousFileResults = []; self.fileResults = found; self.rebuild()
+        if portQuery == nil && sourceQuery == nil && !hasClearLocalAnswer && usesMixedResults(minimumLength: 3) {
+            if !preferences.fileFolders.isEmpty { isAwaitingFiles = true }
+            searchFiles(trimmed, revision: current)
+        }
+        if awaitsLocalResults { selectAutomatically() }
+        scheduleJev(trimmed, revision: current)
+    }
+    private func searchFiles(_ text: String, revision current: UUID) {
+        fileLookupRevision = current
+        work?.cancel()
+        work = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled, let self, self.revision == current else { return }
+            self.files.search(text, folders: self.preferences.fileFolders) { [weak self] found in
+                guard let self, self.visible, self.revision == current else { return }
+                let waited = self.isAwaitingFiles
+                if waited { self.isAwaitingFiles = false }
+                guard !self.previousFileResults.isEmpty || self.fileResults != found else {
+                    if waited { self.selectAutomatically() }
+                    return
                 }
+                self.previousFileResults = []; self.fileResults = found; self.rebuild()
             }
         }
-        scheduleJev(trimmed, revision: current)
     }
     func rebuild() {
         // While a view shows, `query` is its filter, not a search.
@@ -428,6 +462,7 @@ final class LauncherModel: ObservableObject {
         defer { PerformanceTrace.end("LocalResults", trace) }
         let start = CFAbsoluteTimeGetCurrent()
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isAwaitingFiles, visible, !isComposingSearch, fileLookupRevision != revision { searchFiles(q, revision: revision) }
         if let filter = clipboardFilter {
             let rows = clipboard.matches(filter).prefix(200).enumerated().map { index, item in
                 LauncherResult(id: "clip:" + item.id.uuidString, title: Self.clipboardTitle(item),
@@ -442,6 +477,10 @@ final class LauncherModel: ObservableObject {
                                        configure: { page in if let chip { (page as? ClipboardPage)?.chip = chip } })
                 .map { row -> LauncherResult in var row = row; row.section = .clipboard; return row } : nil
             publish((view.map { [$0] } ?? []) + rows, start: start)
+            return
+        }
+        if fileRoute == .localCommand {
+            publish(preferences.customCommands.compactMap { Self.inputRow($0, query: q) }, start: start)
             return
         }
         if let rows = exclusiveRows(q) {
@@ -561,8 +600,15 @@ final class LauncherModel: ObservableObject {
         groups = groups.filter { !$0.results.isEmpty }
         rows = LauncherSections.rows(groups)
         results = groups.flatMap(\.results)
-        if !manualSelection || !results.contains(where: { $0.id == selectedID && $0.isCurrent }) { selectedID = results.first(where: \.isCurrent)?.id }
+        selectAutomatically()
         localSearchMS = (CFAbsoluteTimeGetCurrent() - start) * 1000
+    }
+    /// Selects the top row unless the user picked one. The web row stays listed while local results
+    /// load, but only the user can select it then.
+    private func selectAutomatically() {
+        guard !manualSelection || !results.contains(where: { $0.id == selectedID && $0.isCurrent }) else { return }
+        let waits = awaitsLocalResults
+        selectedID = results.first { $0.isCurrent && !(waits && $0.id == "web") }?.id
     }
     var aliasesByApp: [String: [String]] {
         Dictionary(grouping: preferences.aliases.keys, by: { preferences.aliases[$0]! })
@@ -648,7 +694,7 @@ final class LauncherModel: ObservableObject {
             }
     }
     /// Common file extensions that must not be treated as bare website domains (such as "App.swift" or "package.json").
-    private nonisolated static let nonURLFileExtensions: Set<String> = [
+    private nonisolated static let nonURLFileExtensions = Set<String>([
         "swift", "json", "md", "markdown", "pdf", "txt", "rtf", "csv", "xml", "yml", "yaml", "toml", "env", "log",
         "png", "jpg", "jpeg", "gif", "heic", "heif", "webp", "svg", "tiff", "tif", "bmp", "ico", "psd",
         "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "dmg", "pkg", "app", "ipa",
@@ -658,8 +704,9 @@ final class LauncherModel: ObservableObject {
         "py", "rb", "go", "rs", "c", "h", "cc", "cpp", "hpp", "m", "mm", "java", "kt", "kts", "php", "sql",
         "sh", "zsh", "bash", "fish", "ps1", "bat", "cmd",
         "lock", "plist", "xcodeproj", "xcworkspace", "sqlite", "sqlite3", "db", "bak", "tmp", "cfg", "ini", "conf",
-        "dylib", "framework", "xcframework", "o", "a", "wasm", "pem", "crt", "cer", "p12"
-    ]
+        "dylib", "framework", "xcframework", "o", "a", "wasm", "pem", "crt", "cer", "p12",
+        "jsonl", "ipynb", "vue", "svelte", "lua", "sketch", "fig", "srt", "vtt", "ics", "vcf", "eml"
+    ]).union(FileSearchQuery.Kind.allCases.flatMap(\.fileExtensions))
 
     nonisolated static func directURL(_ value: String) -> URL? {
         guard !value.contains(where: \.isWhitespace), !value.isEmpty else { return nil }
@@ -699,8 +746,23 @@ final class LauncherModel: ObservableObject {
     func execute(paste: Bool = false) {
         guard applicationLaunchToken == nil, !isComposingSearch else { return }
         if aiWritingAnswer != nil { finishAIWritingAnswer(paste: paste); return }
-        guard let result = selected else { message = "Choose an action first."; return }
-        if result.needsConfirmation && pendingConfirmID != result.id { pendingConfirmID = result.id; return }
+        guard let result = selected else {
+            if !awaitsLocalResults { message = "Choose an action first." }
+            return
+        }
+        var plan: WorkflowPlan?
+        if case .workflow(let workflow) = result.action {
+            guard preferences.workflows.contains(workflow) else {
+                pendingConfirmID = nil; message = "This workflow changed. Select it again."; rebuild(); return
+            }
+            do { plan = try WorkflowPlan(workflow, apps: catalogue.entries, commands: preferences.customCommands) }
+            catch { pendingConfirmID = nil; message = error.localizedDescription; return }
+        }
+        if result.needsConfirmation && (pendingConfirmID != result.id || pendingWorkflowPlan != plan) {
+            message = nil; pendingWorkflowPlan = plan; pendingConfirmID = result.id
+            userSelected()
+            return
+        }
         pendingConfirmID = nil
         // Freeze the visible action before stopping speech or accepting an async response.
         revision = UUID(); work?.cancel(); aiWork?.cancel(); speech.stop(); files.stop()
@@ -708,7 +770,7 @@ final class LauncherModel: ObservableObject {
         if case .window(_, nil) = result.action {
             withCapturedWindow { [weak self] target in self?.perform(result, paste: paste, captured: target) }
         } else {
-            perform(result, paste: paste, captured: nil)
+            perform(result, paste: paste, captured: nil, workflowPlan: plan)
         }
     }
 
@@ -723,7 +785,8 @@ final class LauncherModel: ObservableObject {
         }
     }
 
-    private func perform(_ result: LauncherResult, paste: Bool, captured: WindowManager.CapturedTarget?) {
+    private func perform(_ result: LauncherResult, paste: Bool, captured: WindowManager.CapturedTarget?, workflowPlan: WorkflowPlan? = nil) {
+        var copied: Int?
         do {
             switch result.action {
             case .app(let app) where app.launchURL != nil:
@@ -737,7 +800,9 @@ final class LauncherModel: ObservableObject {
             case .window(let action, let pid): try windows.execute(action, appPID: pid, captured: captured)
             case .url(let url):
                 guard Frontmost.open(url) else { throw LauncherError("The URL could not be opened.") }
-            case .copy(let text): copy(text)
+            case .copy(let text):
+                copied = copy(text)
+                guard copied != nil else { return }
             case .clipboard(let item): clipboard.restore(item, paste: paste, target: clipboardPasteTarget?())
             case .command(let command): run(command)
             case .custom(let command, let input): run(command, input: input)
@@ -746,8 +811,12 @@ final class LauncherModel: ObservableObject {
                 guard let url = URL(string: "http://localhost:\(listener.port)"), Frontmost.open(url) else { throw LauncherError("The browser could not open port \(listener.port).") }
             case .appThenWindow(let app, let action): openThenArrange(app, action)
             case .shortcut(let name): runShortcut(name)
-            case .workflow(let workflow): run(workflow)
-            case .snippet(let snippet): copy(snippet.expanded(clipboard: clipboard.currentText))
+            case .workflow:
+                guard let workflowPlan else { throw LauncherError("Check this workflow before running it.") }
+                run(workflowPlan)
+            case .snippet(let snippet):
+                copied = try copy(snippet.expanded(clipboard: snippet.text.contains("{clipboard}") ? clipboard.textForSnippet() : nil))
+                guard copied != nil else { return }
             case .timer(let timer): start(timer)
             case .cancelTimer(let id): timers.cancel(id)
             case .menu(let command): pressLater(command)
@@ -764,8 +833,9 @@ final class LauncherModel: ObservableObject {
             if result.learnsFromUse && Self.prefix(for: query) == nil { preferences.record(result.id, query: query) }
             switch result.action {
             case .copy, .snippet:
+                let target = clipboardPasteTarget?()
                 onClose?(true)
-                if paste { clipboard.pasteSoon() }
+                if paste, let copied { clipboard.pasteSoon(copied, to: target) }
             case .clipboard:
                 // The history pastes once its write is done.
                 onClose?(true)
@@ -785,8 +855,12 @@ final class LauncherModel: ObservableObject {
         guard let path = selected?.path else { return }
         Frontmost.reveal([URL(fileURLWithPath: path)]); onClose?(false)
     }
-    func copyPath() { if let path = selected?.path { copy(path); message = "Path copied" } }
-    func copy(_ text: String) { clipboard.copy(text) }
+    func copyPath() { if let path = selected?.path, copy(path) != nil { message = "Path copied" } }
+    @discardableResult
+    func copy(_ text: String) -> Int? {
+        guard let change = clipboard.copy(text) else { message = "Could not copy to the clipboard."; return nil }
+        return change
+    }
 }
 extension LauncherResult {
     func adding(_ boost: Double) -> LauncherResult {

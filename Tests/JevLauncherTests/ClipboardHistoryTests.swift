@@ -11,19 +11,27 @@ import XCTest
     var raw: ClipRaw?
     var written: ClipPayload?
     var onRead: (() -> Void)?
+    /// Counts ⌘V. No key is pressed.
+    var pastes = 0
+    func postPaste() { pastes += 1 }
     func string() -> String? { text }
     func copy(_ text: String, types: [String] = ["public.utf8-plain-text"]) {
         self.text = text; self.types = types; raw = nil; changeCount += 1
     }
     func copy(_ raw: ClipRaw) { self.raw = raw; text = raw.string; types = raw.types; changeCount += 1 }
-    func write(_ text: String) -> Int { copy(text); return changeCount }
+    var failsToWrite = false
+    func write(_ text: String) -> Int? {
+        guard !failsToWrite else { return nil }
+        copy(text); return changeCount
+    }
     func read(limit: Int, expected: Int) async -> ClipRaw? {
         guard changeCount == expected else { return nil }
         let value = raw ?? text.map { ClipRaw(types: types, string: $0) }
         onRead?()
         return value
     }
-    func write(_ payload: ClipPayload) -> Int {
+    func write(_ payload: ClipPayload) -> Int? {
+        guard !failsToWrite else { return nil }
         written = payload; text = payload.string; raw = nil; changeCount += 1
         return changeCount
     }
@@ -551,10 +559,9 @@ import XCTest
 
     func testIndexWriteFailureIsVisibleAndCanRecover() async throws {
         let folder = tempFolder()
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let history = await make(folder: folder)
         let index = folder.appendingPathComponent("index.json")
         try FileManager.default.createDirectory(at: index, withIntermediateDirectories: true)
-        let history = await make(folder: folder)
         await history.flush()
         XCTAssertTrue(history.indexSaveFailed)
         try FileManager.default.removeItem(at: index)

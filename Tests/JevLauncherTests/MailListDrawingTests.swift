@@ -106,5 +106,23 @@ final class MailListDrawingTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.6))
         XCTAssertTrue(list.rows(in: list.visibleRect).contains(place), "The selected row scrolls into view")
         XCTAssertEqual(list.selectedRowIndexes, IndexSet(integer: place), "The table selects that row")
+        // Mail opens again: the top, from a message far down and from a list only scrolled away.
+        func showsFirstRow() -> Bool { list.rows(in: list.visibleRect).contains(0) }
+        func wait(_ done: () -> Bool) {
+            let limit = Date().addingTimeInterval(5)
+            while !done(), Date() < limit { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        }
+        XCTAssertFalse(showsFirstRow())
+        MailPage(mail: model).resume()
+        wait(showsFirstRow)
+        XCTAssertTrue(showsFirstRow(), "Opening Mail shows the first row")
+        XCTAssertEqual(model.selectedConversationRowID, groups.first?.latest.summary.rowID)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        list.scrollRowToVisible(place)
+        wait { !showsFirstRow() }
+        XCTAssertFalse(showsFirstRow())
+        MailPage(mail: model).resume()
+        wait(showsFirstRow)
+        XCTAssertTrue(showsFirstRow(), "Also when the first row was selected already")
     }
 }

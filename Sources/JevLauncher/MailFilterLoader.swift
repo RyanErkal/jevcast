@@ -144,6 +144,7 @@ extension MailModel {
                 if self.messages.contains(where: { $0.rowID == pending.rowID }) { self.select(pending.rowID, byUser: true); return }
             }
             if let previous = self.selectedID, kept.contains(previous) { self.select(previous, byUser: false) }
+            self.finishOpeningAtTop()
         }
     }
 

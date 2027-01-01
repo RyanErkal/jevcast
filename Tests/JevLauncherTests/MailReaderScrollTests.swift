@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import WebKit
 import XCTest
+import LauncherCore
 @testable import JevLauncher
 
 /// Space in a real plain-text scroll view and a real script-free web view, in hidden windows of the
@@ -88,6 +89,46 @@ final class MailReaderScrollTests: XCTestCase {
         try await Task.sleep(nanoseconds: 1_300_000_000)
         let afterUp = await top()
         XCTAssertLessThan(afterUp, bottom - 100, "⇧Space moves up about a page, also from the end")
+    }
+
+    /// Mail opens again on the message it showed, which was scrolled: the reader starts over.
+    func testOpeningMailAgainShowsTheStartOfTheMessage() async throws {
+        let lines = (1...120).map { "Line \($0) of a message." }
+        for html in [false, true] {
+            let body = html ? lines.map { "<p>\($0)</p>" }.joined() : lines.joined(separator: "\r\n")
+            let source = "Subject: Long\r\nContent-Type: text/\(html ? "html" : "plain"); charset=utf-8\r\n\r\n" + body
+            let model = MailModel(aiWriting: { _ in throw CancellationError() }, aiWritingAllowed: { false },
+                                  setRead: { _, _, _, _ in }, deleteMessage: { _, _, _ in }, draftStore: nil, mailDefaults: nil)
+            let message = MailSummary(rowID: 1, mailbox: 1, subject: "Long", senderName: "Ada", senderAddress: "ada@example.com", snippet: "",
+                                      date: Date(), read: true, flagged: false, conversation: 1)
+            model.installDemo(mailboxes: [MailMailbox(rowID: 1, url: "imap://demo/INBOX", unread: 0, total: 1, serverRole: .inbox)],
+                              messages: [message], detail: MIMEMessage.parse(Data(source.utf8)))
+            let host = NSHostingView(rootView: MailReader(model: model).frame(width: 700, height: 500))
+            show(host, size: NSSize(width: 700, height: 500))
+            func top() async -> Double? {
+                if html {
+                    guard let web = first(WKWebView.self, in: host), model.readerScroll.webPageReady else { return nil }
+                    return try? await web.evaluateJavaScript("window.scrollY") as? Double
+                }
+                return first(MailScrollProbe.Probe.self, in: host)?.enclosingScrollView.map { Double($0.contentView.bounds.minY) }
+            }
+            func wait(_ done: (Double) -> Bool) async throws -> Bool {
+                for _ in 0..<100 {
+                    if let now = await top(), done(now) { return true }
+                    try await Task.sleep(nanoseconds: 50_000_000)
+                }
+                return false
+            }
+            let opened = try await wait { $0 <= 0 }
+            XCTAssertTrue(opened, "html: \(html)")
+            try await Task.sleep(nanoseconds: 300_000_000)
+            model.readerScroll.page(down: true) {}
+            let scrolled = try await wait { $0 > 100 }
+            XCTAssertTrue(scrolled, "html: \(html)")
+            MailPage(mail: model).resume()
+            let back = try await wait { $0 <= 0 }
+            XCTAssertTrue(back, "html: \(html)")
+        }
     }
 
     /// Quick presses never measure the same frame twice, and a measurement made for a page that

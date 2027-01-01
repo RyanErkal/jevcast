@@ -122,7 +122,7 @@ final class MailReadTests: XCTestCase {
         try skipLiveMailModelOnCI()
         let gate = NSLock(), fixtureRoot = root
         let model = MailModel(aiWriting: { _ in throw CancellationError() }, aiWritingAllowed: { false },
-                              statusProvider: { gate.withLock { .ready(root: fixtureRoot) } }, setRead: { _, _, _, _ in }, mailDefaults: nil)
+                              statusProvider: { gate.withLock { .ready(root: fixtureRoot) } }, setRead: { _, _, _, _ in }, draftStore: nil, mailDefaults: nil)
         model.refreshStatus()
         try await wait { model.selectedID != nil && !model.isLoading }
         let last = try XCTUnwrap(model.messages.last?.rowID)
@@ -334,7 +334,7 @@ final class MailReadTests: XCTestCase {
                          setRead: { read, message, _, _ in
                              calls.add(read, message.rowID)
                              if calls.fails { throw LauncherError("Mail did not answer.") }
-                         }, mailDefaults: defaults)
+                         }, draftStore: nil, mailDefaults: defaults)
     }
 
     private func write(_ sql: String) throws {

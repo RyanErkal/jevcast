@@ -21,7 +21,7 @@ final class UpdateChecker: ObservableObject {
     private var scheduler: NSBackgroundActivityScheduler?
     /// Whether this copy can replace itself. Checked off the main thread, once an update is found.
     private var canInstall = false
-    private var staged: (app: URL, release: AppRelease)?
+    private var staged: StagedUpdate?
     private var reopens = false
 
     init(preferences: Preferences, service: UpdateService = UpdateService(), installer: UpdateInstaller = .live,
@@ -67,7 +67,7 @@ final class UpdateChecker: ObservableObject {
 
     private func install(_ release: AppRelease) async {
         do {
-            staged = (try await installer.prepare(release), release)
+            staged = try await installer.prepare(release)
             state = .ready(release)
             restart()
         } catch {
@@ -88,7 +88,7 @@ final class UpdateChecker: ObservableObject {
     func finishQuit() {
         guard let staged else { return }
         self.staged = nil
-        do { try installer.replace(staged.app, staged.release) } catch { preferences.updateFailure = error.localizedDescription }
+        do { try installer.replace(staged) } catch { preferences.updateFailure = error.localizedDescription }
         if reopens { installer.reopen() }
     }
 

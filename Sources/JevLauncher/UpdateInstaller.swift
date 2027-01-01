@@ -1,4 +1,5 @@
 import AppKit
+import LauncherCore
 import Security
 
 enum UpdateInstallError: Error, LocalizedError, Equatable {
@@ -23,16 +24,24 @@ enum UpdateInstallError: Error, LocalizedError, Equatable {
     }
 }
 
+/// A checked new app that waits for the quit.
+struct StagedUpdate: Equatable, Sendable {
+    let app: URL
+    let version: String
+    /// The files of the installed app it replaces. A reinstall by hand makes new files, also for the same version.
+    let replaces: [UInt64]
+}
+
 /// Downloads a release, checks it, and replaces the running app with it. Nothing in the
 /// download runs before its signature matches the release team.
 struct UpdateInstaller: Sendable {
     /// True when this copy can replace itself.
     var isSupported: @Sendable () -> Bool
     /// Returns the checked new app, on the same volume as the running one.
-    var prepare: @Sendable (AppRelease) async throws -> URL
+    var prepare: @Sendable (AppRelease) async throws -> StagedUpdate
     var quit: @MainActor @Sendable () -> Void
     /// Checks the waiting app again, then puts it in place.
-    var replace: @Sendable (URL, AppRelease) throws -> Void
+    var replace: @Sendable (StagedUpdate) throws -> Void
     var reopen: @Sendable () -> Void
     var report: @MainActor @Sendable (String, String) -> Void
 
@@ -46,7 +55,11 @@ struct UpdateInstaller: Sendable {
             // From the run loop, not the main queue: quitting waits for main-queue work such as saving mail.
             RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { NSApp.terminate(nil) } }
         },
-        replace: { try replace(Bundle.main.bundleURL, running: AppIdentity.version, with: $0, version: $1.version) },
+        replace: {
+            try replace(Bundle.main.bundleURL, running: AppIdentity.version, with: $0)
+            // Wakes the background runner, so it starts its handover now and not at its next check.
+            AutomationSignal.post()
+        },
         reopen: { reopen(Bundle.main.bundleURL) },
         report: { title, text in
             NSApp.activate()
@@ -59,12 +72,13 @@ struct UpdateInstaller: Sendable {
     )
 
     static func prepare(_ release: AppRelease, replacing app: URL, session: URLSession = .shared,
-                        check: (URL) throws -> Void = { try UpdateInstaller.check($0) }) async throws -> URL {
+                        check: (URL) throws -> Void = { try UpdateInstaller.check($0) }) async throws -> StagedUpdate {
         guard let archive = release.archive else { throw UpdateInstallError.noArchive }
         let files = FileManager.default
         let parent = app.deletingLastPathComponent().path
         guard files.isWritableFile(atPath: parent), files.isWritableFile(atPath: app.path) else { throw UpdateInstallError.notWritable(parent) }
 
+        let installed = fileIDs(of: app)
         var request = URLRequest(url: archive)
         request.setValue("Jevcast/\(AppIdentity.version)", forHTTPHeaderField: "User-Agent")
         let (download, response) = try await session.download(for: request, delegate: GitHubRedirects())
@@ -78,7 +92,7 @@ struct UpdateInstaller: Sendable {
             let staged = folder.appendingPathComponent(AppIdentity.name + ".app")
             try check(staged)
             try checkVersion(of: staged, is: release.version)
-            return staged
+            return StagedUpdate(app: staged, version: release.version, replaces: installed)
         } catch {
             try? files.removeItem(at: folder)
             throw error
@@ -101,6 +115,12 @@ struct UpdateInstaller: Sendable {
         guard found == expected else { throw UpdateInstallError.wrongVersion(found) }
     }
 
+    private static func fileIDs(of app: URL) -> [UInt64] {
+        [app, app.appendingPathComponent("Contents/Info.plist")].map {
+            ((try? FileManager.default.attributesOfItem(atPath: $0.path))?[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        }
+    }
+
     /// Read from disk: `Bundle` can return an earlier app's cached values for the same path.
     private static func version(of app: URL) -> String? {
         NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))?["CFBundleShortVersionString"] as? String
@@ -109,17 +129,17 @@ struct UpdateInstaller: Sendable {
     /// Swaps the two apps in one step, so there is always a whole app at `app`. The old one goes to the Trash.
     /// After a cancelled quit the update can wait for days, so it is checked again, and an app someone
     /// installed by hand in the meantime is left alone.
-    static func replace(_ app: URL, running: String, with staged: URL, version expected: String,
+    static func replace(_ app: URL, running: String, with update: StagedUpdate,
                         check: (URL) throws -> Void = { try UpdateInstaller.check($0) },
                         discard: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }) throws {
-        guard version(of: app) == running else { throw UpdateInstallError.appChanged(app.deletingLastPathComponent().path) }
-        try check(staged)
-        try checkVersion(of: staged, is: expected)
-        guard renamex_np(staged.path, app.path, UInt32(RENAME_SWAP)) == 0 else {
+        guard version(of: app) == running, fileIDs(of: app) == update.replaces else { throw UpdateInstallError.appChanged(app.deletingLastPathComponent().path) }
+        try check(update.app)
+        try checkVersion(of: update.app, is: update.version)
+        guard renamex_np(update.app.path, app.path, UInt32(RENAME_SWAP)) == 0 else {
             throw UpdateInstallError.replaceFailed(String(cString: strerror(errno)))
         }
         // The new app is in place. An old copy left in the temporary folder is not a failed update.
-        try? discard(staged)
+        try? discard(update.app)
     }
 
     /// Opens the app once this process has ended. The script is fixed; the process ID and path are arguments.

@@ -42,25 +42,33 @@ final class UpdateInstallerTests: XCTestCase {
         XCTAssertEqual(version(app), "1.0.0", "Nothing changes before the app quits.")
 
         var old: String?
-        try UpdateInstaller.replace(app, running: "1.0.0", with: staged, version: "2.0.0", check: { _ in }) { old = self.version($0) }
+        try UpdateInstaller.replace(app, running: "1.0.0", with: staged, check: { _ in }) { old = self.version($0) }
         XCTAssertEqual(version(app), "2.0.0")
         XCTAssertEqual(old, "1.0.0")
-        try? FileManager.default.removeItem(at: staged.deletingLastPathComponent())
+        try? FileManager.default.removeItem(at: staged.app.deletingLastPathComponent())
     }
 
-    func testAWaitingUpdateIsCheckedAgainBeforeTheSwap() throws {
+    func testAWaitingUpdateIsCheckedAgainBeforeTheSwap() async throws {
         let app = try makeApp("installed", version: "1.0.0")
-        let staged = try makeApp("staged", version: "2.0.0")
-        func swap(running: String, version: String, check: (URL) throws -> Void = { _ in }) throws {
-            try UpdateInstaller.replace(app, running: running, with: staged, version: version, check: check, discard: { _ in })
+        let release = try makeRelease(version: "2.0.0", contains: "2.0.0")
+        let update = try await UpdateInstaller.prepare(release, replacing: app, session: session, check: { _ in })
+        addTeardownBlock { try? FileManager.default.removeItem(at: update.app.deletingLastPathComponent()) }
+        let changed = UpdateInstallError.appChanged(app.deletingLastPathComponent().path)
+
+        XCTAssertThrowsError(try UpdateInstaller.replace(app, running: "1.0.0", with: update, discard: { _ in }), "Not signed any more.") {
+            XCTAssertEqual($0 as? UpdateInstallError, .notSignedByJevcast)
         }
-        XCTAssertThrowsError(try UpdateInstaller.replace(app, running: "1.0.0", with: staged, version: "2.0.0", discard: { _ in }), "Not signed any more.")
-        XCTAssertThrowsError(try swap(running: "1.0.0", version: "2.1.0"))
-        XCTAssertThrowsError(try swap(running: "0.9.0", version: "2.0.0"), "Someone installed another version by hand.") {
-            XCTAssertEqual($0 as? UpdateInstallError, .appChanged(app.deletingLastPathComponent().path))
+        XCTAssertThrowsError(try UpdateInstaller.replace(app, running: "0.9.0", with: update, check: { _ in }, discard: { _ in })) {
+            XCTAssertEqual($0 as? UpdateInstallError, changed)
+        }
+        // The same version, installed again by hand. The old folder stays, so its file number is not reused.
+        try FileManager.default.moveItem(at: app, to: folder.appendingPathComponent("before.app"))
+        _ = try makeApp("installed", version: "1.0.0")
+        XCTAssertThrowsError(try UpdateInstaller.replace(app, running: "1.0.0", with: update, check: { _ in }, discard: { _ in })) {
+            XCTAssertEqual($0 as? UpdateInstallError, changed)
         }
         XCTAssertEqual(version(app), "1.0.0")
-        XCTAssertEqual(version(staged), "2.0.0")
+        XCTAssertEqual(version(update.app), "2.0.0")
     }
 
     func testRefusesAnAppWithoutTheReleaseSignature() async throws {
@@ -178,9 +186,9 @@ final class UpdateInstallerTests: XCTestCase {
             prepare: { release in
                 log.add("prepare " + release.version)
                 if let failure { throw failure }
-                return URL(fileURLWithPath: "/nonexistent/Jevcast.app")
+                return StagedUpdate(app: URL(fileURLWithPath: "/nonexistent/Jevcast.app"), version: release.version, replaces: [])
             },
-            quit: { log.add("quit") }, replace: { _, _ in log.add("replace") }, reopen: { log.add("reopen") },
+            quit: { log.add("quit") }, replace: { _ in log.add("replace") }, reopen: { log.add("reopen") },
             report: { _, _ in log.add("report") })
         return UpdateChecker(preferences: Preferences(defaults: defaults), service: UpdateService(session: session, endpoint: endpoint),
                              installer: installer, currentVersion: "1.0.0")

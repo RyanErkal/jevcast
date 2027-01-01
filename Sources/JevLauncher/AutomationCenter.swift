@@ -22,6 +22,8 @@ final class AutomationCenter: ObservableObject {
         case notResponding
         /// A runner from another version or file is beating, for example one left from before an update.
         case staleHelper(String)
+        /// After an update, the old runner finishes its runs and then hands over by itself.
+        case finishing
         case failed(String)
         var title: String {
             switch self {
@@ -32,6 +34,7 @@ final class AutomationCenter: ObservableObject {
             case .running: return "Running"
             case .notResponding: return "Not responding"
             case .staleHelper(let version): return "Old runner (\(version)) is running. Turn it off and on"
+            case .finishing: return "Finishing runs before the update"
             case .failed(let message): return "Failed: " + message
             }
         }

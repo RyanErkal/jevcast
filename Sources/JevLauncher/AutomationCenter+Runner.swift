@@ -89,7 +89,7 @@ extension AutomationCenter {
         case .enabled:
             if let heartbeat, heartbeat.isFresh(now: now) {
                 if let expected, heartbeat.isStale(version: expected.version, build: expected.build, executable: expected.executable) {
-                    return .staleHelper(heartbeat.version)
+                    return heartbeat.draining == true ? .finishing : .staleHelper(heartbeat.version)
                 }
                 return .running(since: heartbeat.started)
             }

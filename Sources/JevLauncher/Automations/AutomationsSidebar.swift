@@ -57,7 +57,7 @@ struct RunnerStatusPill: View {
     private func color(_ status: AutomationCenter.RunnerStatus) -> Color {
         switch status {
         case .running: return .green
-        case .starting: return .yellow
+        case .starting, .finishing: return .yellow
         case .needsApproval, .notResponding, .staleHelper: return .orange
         case .failed, .unsignedBuild: return .red
         case .off: return .gray
@@ -96,6 +96,7 @@ struct RunnerStatusPopover: View {
         case .needsApproval: return "macOS needs your permission. In System Settings › General › Login Items, turn on Jevcast."
         case .notResponding: return "The runner has not checked in for over 90 seconds. Turn it on again to restart it."
         case .staleHelper(let version): return "A runner from another copy or version (\(version)) is checking in, not the one in this app. Turn the runner off, then on, so this app's runner takes over. Scheduled runs are not reported as running until then."
+        case .finishing: return "Jevcast was updated. The new runner takes over when the current runs end."
         case .unsignedBuild: return "This build is not signed, so macOS will not start the runner. Use a signed release build."
         case .failed(let message): return "The runner could not start: " + message
         }

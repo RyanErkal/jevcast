@@ -53,15 +53,12 @@ final class Runner: @unchecked Sendable {
         let settings = store.loadSettings()
         // Read once per tick; an edit made during the tick applies on the next one.
         let automations = store.loadAutomations().automations
-        if !draining, RunnerIdentity.appWasReplaced() {
-            draining = true
-            log("The app was updated. This runner exits after its current runs, and launchd starts the new one.")
-        }
+        drainIfReplaced()
+        beat()
         if draining, active.isEmpty {
             shutdown { exit(0) }
             return
         }
-        beat()
         expireWaitingRuns(automations)
         refreshLeftoverLocks(automations)
         handleRequests(settings)
@@ -71,10 +68,16 @@ final class Runner: @unchecked Sendable {
         if ticks % 120 == 1 { store.prune(now: Date(), settings: settings) }
     }
 
+    private func drainIfReplaced() {
+        guard !draining, RunnerIdentity.appWasReplaced() else { return }
+        draining = true
+        log("The app was updated. This runner exits after its current runs, and launchd starts the new one.")
+    }
+
     private func beat() {
         try? store.writeHeartbeat(RunnerHeartbeat(pid: pid, started: started, heartbeat: Date(),
                                                   version: RunnerIdentity.version, signedBuild: RunnerIdentity.signedBuild,
-                                                  executable: RunnerIdentity.executablePath, build: RunnerIdentity.build))
+                                                  executable: RunnerIdentity.executablePath, build: RunnerIdentity.build, draining: draining ? true : nil))
     }
 
     /// A proposal older than seven days can no longer be approved. Its run becomes expired,
@@ -213,6 +216,8 @@ final class Runner: @unchecked Sendable {
         let run = markRepeat(run)
         alertIfNeeded(run, automation)
         AutomationSignal.post()
+        // The update can land between two ticks; queued work must not start here then.
+        drainIfReplaced()
         startQueued(store.loadSettings())
     }
 

@@ -87,6 +87,10 @@ final class AutomationPresentationTests: XCTestCase {
                                                      enabledSince: nil, now: now, expected: expected), .staleHelper("1.17.0"), "another copy of the same version")
         XCTAssertEqual(AutomationCenter.runnerStatus(signed: true, service: .enabled, heartbeat: beat("1.17.0", build: "34", path: expected.executable),
                                                      enabledSince: nil, now: now, expected: expected), .staleHelper("1.17.0"), "another build")
+        var draining = beat("1.16.1", build: "34", path: expected.executable)
+        draining.draining = true
+        XCTAssertEqual(AutomationCenter.runnerStatus(signed: true, service: .enabled, heartbeat: draining, enabledSince: nil, now: now, expected: expected),
+                       .finishing, "An update hands over by itself; no one is told to restart the runner.")
     }
 }
 

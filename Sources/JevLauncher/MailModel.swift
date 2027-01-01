@@ -54,7 +54,6 @@ final class MailModel: ObservableObject {
         didSet {
             guard oldValue != place else { return }
             selectedID = nil
-            rememberPosition()
             reload()
             syncPlace()
         }
@@ -184,7 +183,6 @@ final class MailModel: ObservableObject {
     /// A message to select once the list that holds it loads, such as one picked in the launcher.
     var pending: MailSummary?
     private var pendingOpen: Int64?
-    private var triedRestoration = false
     /// Counts the times Mail opened at the top. At each change the list scrolls to its first row,
     /// and the reader starts over.
     @Published private(set) var topRequest = 0
@@ -549,14 +547,8 @@ final class MailModel: ObservableObject {
     func refreshStatus() {
         statusWork?.cancel()
         let provider = statusProvider
-        let position = triedRestoration ? nil : mailDefaults?.data(forKey: MailReadingPosition.key(MailBackend.current))
-            .flatMap { try? JSONDecoder().decode(MailReadingPosition.self, from: $0) }
         statusWork = Task { @MainActor [weak self] in
-            let (status, restored) = await Task.detached(priority: .userInitiated) {
-                let status = provider()
-                if case .ready(let root) = status { return (status, position?.readPlace(root: root)) }
-                return (status, nil)
-            }.value
+            let status = await Task.detached(priority: .userInitiated) { provider() }.value
             guard !Task.isCancelled, let self else { return }
             self.statusWork = nil
             if self.status != status {
@@ -564,13 +556,6 @@ final class MailModel: ObservableObject {
                 self.bodies.removeAll()
                 self.conversationHeaders.removeAll(); self.conversationAttachments.removeAll()
                 self.select(nil, byUser: false)
-            }
-            if case .ready = status, !self.triedRestoration {
-                self.triedRestoration = true
-                if self.root == nil, self.place == .inbox, self.search.isEmpty, self.filter.isEmpty,
-                   self.pendingOpen == nil, self.invitationWork == nil, let restored {
-                    self.place = restored
-                }
             }
             self.status = status
             guard let root = self.root else {
@@ -583,9 +568,8 @@ final class MailModel: ObservableObject {
                 return
             }
             self.fingerprint = MailStore.fingerprint(root: root)
-            // An open draft's message, or one you chose while Mail opened, stays when it is on a later page.
-            let draftShows = self.draft != nil && !self.draftSetAside
-            self.reload(keepSelection: self.selectedID != nil && (draftShows || (self.opensAtTop && self.selectionIsUsers)))
+            // A message you chose while Mail opened stays, also when it is on a later page.
+            self.reload(keepSelection: self.selectedID != nil && self.opensAtTop && self.selectionIsUsers)
             if let rowID = self.pendingOpen { self.pendingOpen = nil; self.open(rowID) }
             if self.poll != nil { self.fetchNewMail() }
         }
@@ -669,8 +653,7 @@ final class MailModel: ObservableObject {
             // Removals older than two minutes are Mail's business again.
             self.removing = self.removing.filter { Date().timeIntervalSince($0.value) < 120 }
             let scopeChanged = Self.query(place, search, self.mailboxes).mailboxes != Self.query(place, search, boxes).mailboxes
-            // A message opened before the mailboxes loaded could not save its mailbox yet.
-            if self.mailboxes != boxes { self.mailboxes = boxes; self.rememberPosition() }
+            if self.mailboxes != boxes { self.mailboxes = boxes }
             if scopeChanged { self.syncPlace() }
             self.confirmReads(page.messages.map { ($0.rowID, $0.read) } + states.map { ($0.key, $0.value.read) })
             let messages = page.messages.filter { self.removing[$0.rowID] == nil }
@@ -981,11 +964,12 @@ final class MailModel: ObservableObject {
         armRead()
     }
 
-    /// Mail opens at the top: the newest message, with the list and the message scrolled to their
-    /// start. The list on hand shows at once; the one that loads next may hold newer mail.
+    /// Mail opens at the top of the Inbox: the newest message, with the list and the message
+    /// scrolled to their start. An Inbox on hand shows at once; the list that loads next may hold
+    /// newer mail. From another mailbox, the Inbox loads first and then selects its newest message.
     func openAtTop() {
         opensAtTop = true
-        selectTop()
+        if place == .inbox { selectTop() } else { place = .inbox; topRequest += 1 }
     }
 
     /// The first list after opening is in. A message you chose meanwhile, or asked to open, stays.

@@ -6,7 +6,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 - Jevcast updates itself. When a new version is on GitHub, click Update in the menu-bar menu or in Settings › General: Jevcast downloads it, checks that it is signed by the same developer, and reopens as the new version. Permissions and settings stay, and the old version goes to the Trash. Copies you built yourself still open the release page.
 - The automation runner restarts itself after an update, once its current runs finish. Queued runs carry over.
-- Mail opens at the top of the mailbox you left, on the newest message. Before, it went back to the message you left.
+
+## [1.28.2] - 2027-01-01
+
+- Mail always opens at the top of the Inbox, on the newest message. Before, it went back to the mailbox and message you left. An open draft stays on screen.
 
 ## [1.28.1] - 2026-12-24
 

@@ -26,7 +26,7 @@ public. Without it, Update opens the release page. With a Developer ID
 certificate, run `scripts/release.sh --draft-release` instead; it also makes
 the notarized DMG.
 
-Version 1.28.1 and earlier cannot update themselves. Install 1.29.0 by hand
+Versions before 1.29.0 cannot update themselves. Install 1.29.0 by hand
 once.
 
 The website and README must keep the source install prompt current. Keep
